@@ -572,6 +572,26 @@ code {
   width: 20px;
   text-align: center;
 }
+.rupee-nav-icon {
+  font-weight: 700;
+  color: var(--gold);
+  font-size: 16px;
+}
+.nav-item.active .rupee-nav-icon {
+  color: #18281d;
+}
+.rupee-kpi-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--emerald-bg);
+  color: var(--emerald);
+  font-weight: 700;
+  font-size: 14px;
+}
 
 .sidebar-footer {
   padding-top: 16px;
