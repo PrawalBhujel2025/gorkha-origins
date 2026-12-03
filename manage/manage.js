@@ -1,0 +1,2329 @@
+/* ==========================================================================
+   Gorkha Origins — Management Console Application Logic
+   Supports both Supabase Cloud Sync (multi-device) and Local Browser Mode.
+   ========================================================================== */
+
+(function () {
+  "use strict";
+
+  const LOCAL_DB_KEY = "gorkha_origins_manage_db_v1";
+  const LOCAL_AUTH_KEY = "gorkha_origins_local_auth_v1";
+  const LOCAL_SESSION_KEY = "gorkha_origins_local_session_v1";
+  const CLOUD_OVERRIDE_KEY = "gorkha_origins_cloud_override_v1";
+
+  const SQL_SCHEMA_TEXT = `-- Gorkha Origins Management Console — Supabase Schema
+create extension if not exists pgcrypto;
+
+create table if not exists public.products (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  category text not null default 'Produce',
+  unit text not null default 'kg',
+  default_sell_price numeric(12,2) not null default 0,
+  low_stock_alert numeric(12,3) not null default 5,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.farmers (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  contact text not null default '',
+  village text not null default '',
+  notes text not null default '',
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.inventory_batches (
+  id uuid primary key default gen_random_uuid(),
+  product_id uuid not null references public.products(id) on delete cascade,
+  farmer_id uuid references public.farmers(id) on delete set null,
+  farmer_name text not null,
+  farmer_contact text not null default '',
+  qty_bought numeric(12,3) not null check (qty_bought > 0),
+  qty_remaining numeric(12,3) not null check (qty_remaining >= 0),
+  buy_price_per_unit numeric(12,2) not null check (buy_price_per_unit >= 0),
+  total_buy_cost numeric(12,2) not null check (total_buy_cost >= 0),
+  payment_status text not null default 'paid' check (payment_status in ('paid', 'pending')),
+  purchase_date date not null default current_date,
+  notes text not null default '',
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.sales (
+  id uuid primary key default gen_random_uuid(),
+  bill_number text not null,
+  customer_name text not null default 'Walk-in Customer',
+  customer_contact text not null default '',
+  payment_mode text not null default 'UPI',
+  payment_status text not null default 'paid' check (payment_status in ('paid', 'pending')),
+  total_revenue numeric(12,2) not null default 0,
+  total_cost numeric(12,2) not null default 0,
+  total_profit numeric(12,2) not null default 0,
+  sale_date date not null default current_date,
+  notes text not null default '',
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.sale_items (
+  id uuid primary key default gen_random_uuid(),
+  sale_id uuid not null references public.sales(id) on delete cascade,
+  product_id uuid references public.products(id) on delete set null,
+  product_name text not null,
+  unit text not null,
+  qty_sold numeric(12,3) not null check (qty_sold > 0),
+  sell_price_per_unit numeric(12,2) not null check (sell_price_per_unit >= 0),
+  line_revenue numeric(12,2) not null,
+  line_cost numeric(12,2) not null,
+  line_profit numeric(12,2) not null,
+  batch_allocations jsonb not null default '[]'::jsonb,
+  created_at timestamptz not null default now()
+);
+
+alter table public.products enable row level security;
+alter table public.farmers enable row level security;
+alter table public.inventory_batches enable row level security;
+alter table public.sales enable row level security;
+alter table public.sale_items enable row level security;
+
+drop policy if exists "Authenticated owner access" on public.products;
+drop policy if exists "Authenticated owner access" on public.farmers;
+drop policy if exists "Authenticated owner access" on public.inventory_batches;
+drop policy if exists "Authenticated owner access" on public.sales;
+drop policy if exists "Authenticated owner access" on public.sale_items;
+
+create policy "Authenticated owner access" on public.products for all to authenticated using (true) with check (true);
+create policy "Authenticated owner access" on public.farmers for all to authenticated using (true) with check (true);
+create policy "Authenticated owner access" on public.inventory_batches for all to authenticated using (true) with check (true);
+create policy "Authenticated owner access" on public.sales for all to authenticated using (true) with check (true);
+create policy "Authenticated owner access" on public.sale_items for all to authenticated using (true) with check (true);`;
+
+  // =========================================================================
+  // APPLICATION STATE
+  // =========================================================================
+
+  const state = {
+    mode: "local", // "cloud" | "local"
+    supabase: null,
+    userEmail: "Owner",
+    products: [],
+    farmers: [],
+    batches: [],
+    sales: [],
+    saleItems: [],
+    cart: [],
+    activeView: "dashboard",
+    invSubTab: "summary",
+    dashPeriod: "all",
+    dashDateFrom: "",
+    dashDateTo: ""
+  };
+
+  // =========================================================================
+  // UTILITIES
+  // =========================================================================
+
+  function $(id) {
+    return document.getElementById(id);
+  }
+
+  function escapeHtml(str) {
+    return String(str == null ? "" : str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function round2(n) {
+    return Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+  }
+
+  function round3(n) {
+    return Math.round((Number(n) + Number.EPSILON) * 1000) / 1000;
+  }
+
+  function formatINR(amount) {
+    const num = Number(amount) || 0;
+    const sign = num < 0 ? "-" : "";
+    const abs = Math.abs(num);
+    return sign + "₹" + abs.toLocaleString("en-IN", {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2
+    });
+  }
+
+  function formatQty(qty, unit) {
+    const val = Number(qty) || 0;
+    const clean = Number.isInteger(val) ? String(val) : String(round3(val));
+    return unit ? `${clean} ${unit}` : clean;
+  }
+
+  function todayISO() {
+    const d = new Date();
+    const tzOffset = d.getTimezoneOffset() * 60000;
+    return new Date(d.getTime() - tzOffset).toISOString().slice(0, 10);
+  }
+
+  function generateId() {
+    if (window.crypto && typeof window.crypto.randomUUID === "function") {
+      return window.crypto.randomUUID();
+    }
+    return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, function (c) {
+      const r = (Math.random() * 16) | 0;
+      const v = c === "x" ? r : (r & 0x3) | 0x8;
+      return v.toString(16);
+    });
+  }
+
+  async function hashPassword(str) {
+    if (window.crypto && window.crypto.subtle) {
+      const msgBuffer = new TextEncoder().encode("gorkha-salt:" + str);
+      const hashBuffer = await window.crypto.subtle.digest("SHA-256", msgBuffer);
+      return Array.from(new Uint8Array(hashBuffer))
+        .map((b) => b.toString(16).padStart(2, "0"))
+        .join("");
+    }
+    return btoa("gorkha-salt:" + str);
+  }
+
+  function showToast(msg, type = "info") {
+    const container = $("toastContainer");
+    if (!container) return;
+    const el = document.createElement("div");
+    el.className = `toast ${type === "success" ? "toast-success" : type === "error" ? "toast-error" : ""}`;
+    el.textContent = msg;
+    container.appendChild(el);
+    setTimeout(() => {
+      el.remove();
+    }, 3600);
+  }
+
+  function openModal(id) {
+    const modal = $(id);
+    if (!modal) return;
+    modal.classList.add("open");
+    modal.setAttribute("aria-hidden", "false");
+  }
+
+  function closeModal(id) {
+    const modal = $(id);
+    if (!modal) return;
+    modal.classList.remove("open");
+    modal.setAttribute("aria-hidden", "true");
+  }
+
+  function getCloudConfig() {
+    const fileCfg = window.GORKHA_MANAGE_CONFIG || {};
+    let override = {};
+    try {
+      override = JSON.parse(localStorage.getItem(CLOUD_OVERRIDE_KEY) || "{}");
+    } catch (_) {
+      override = {};
+    }
+    const url = (fileCfg.SUPABASE_URL || override.SUPABASE_URL || "").trim();
+    const key = (fileCfg.SUPABASE_ANON_KEY || override.SUPABASE_ANON_KEY || "").trim();
+    return { url, key, isFromFile: Boolean(fileCfg.SUPABASE_URL && fileCfg.SUPABASE_ANON_KEY) };
+  }
+
+  // =========================================================================
+  // LOCAL STORAGE DATABASE HELPERS
+  // =========================================================================
+
+  function readLocalDB() {
+    try {
+      const raw = localStorage.getItem(LOCAL_DB_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        return {
+          products: Array.isArray(parsed.products) ? parsed.products : [],
+          farmers: Array.isArray(parsed.farmers) ? parsed.farmers : [],
+          batches: Array.isArray(parsed.batches) ? parsed.batches : [],
+          sales: Array.isArray(parsed.sales) ? parsed.sales : [],
+          saleItems: Array.isArray(parsed.saleItems) ? parsed.saleItems : []
+        };
+      }
+    } catch (_) {}
+    return { products: [], farmers: [], batches: [], sales: [], saleItems: [] };
+  }
+
+  function writeLocalDB(db) {
+    localStorage.setItem(LOCAL_DB_KEY, JSON.stringify(db));
+  }
+
+  // =========================================================================
+  // AUTHENTICATION & BOOTSTRAP
+  // =========================================================================
+
+  async function initAuth() {
+    const cfg = getCloudConfig();
+    if (cfg.url && cfg.key && window.supabase) {
+      state.mode = "cloud";
+      state.supabase = window.supabase.createClient(cfg.url, cfg.key);
+      $("authModeBanner").className = "auth-mode-banner cloud";
+      $("authModeBanner").textContent = "Cloud Sync Active (Supabase) — Data syncs securely across all your devices.";
+      $("cloudLoginForm").classList.remove("hidden");
+      $("unconfiguredPanel").classList.add("hidden");
+
+      const { data, error } = await state.supabase.auth.getSession();
+      if (!error && data && data.session && data.session.user) {
+        state.userEmail = data.session.user.email || "Owner";
+        await enterConsole();
+      } else {
+        showAuthScreen();
+      }
+    } else {
+      state.mode = "local";
+      state.supabase = null;
+      $("authModeBanner").className = "auth-mode-banner local";
+      $("authModeBanner").textContent = "Cloud DB not configured yet — Use Quick Local Console or connect Supabase below.";
+      $("cloudLoginForm").classList.add("hidden");
+      $("unconfiguredPanel").classList.remove("hidden");
+
+      const savedLocalAuth = localStorage.getItem(LOCAL_AUTH_KEY);
+      if (savedLocalAuth) {
+        const parsed = JSON.parse(savedLocalAuth);
+        $("localUsername").value = parsed.username || "Gorkha Admin";
+        $("localAuthHint").textContent = "Sign in with your Local Console password.";
+        $("localPasswordLabel").textContent = "Password / PIN";
+        $("localAuthBtn").innerHTML = "Unlock Console <span>→</span>";
+      } else {
+        $("localAuthHint").textContent = "First-time setup: choose an Owner Name and Password/PIN to protect this console.";
+        $("localPasswordLabel").textContent = "Create Password / PIN";
+        $("localAuthBtn").innerHTML = "Create &amp; Enter Console <span>→</span>";
+      }
+
+      const activeSession = sessionStorage.getItem(LOCAL_SESSION_KEY);
+      if (activeSession && savedLocalAuth) {
+        const parsed = JSON.parse(savedLocalAuth);
+        state.userEmail = parsed.username || "Local Owner";
+        await enterConsole();
+      } else {
+        showAuthScreen();
+      }
+    }
+  }
+
+  function showAuthScreen() {
+    $("authScreen").classList.remove("hidden");
+    $("appShell").classList.add("hidden");
+  }
+
+  async function enterConsole() {
+    $("authScreen").classList.add("hidden");
+    $("appShell").classList.remove("hidden");
+
+    const badge = $("syncBadge");
+    if (state.mode === "cloud") {
+      badge.textContent = "● Cloud Synced";
+      badge.classList.remove("local-mode");
+    } else {
+      badge.textContent = "● Local Device Mode";
+      badge.classList.add("local-mode");
+    }
+    $("userEmailLabel").textContent = state.userEmail;
+    $("saleDate").value = todayISO();
+    $("stockDate").value = todayISO();
+
+    await loadAllData();
+    const initialView = (window.location.hash || "").replace("#", "");
+    switchView(
+      ["dashboard", "inventory", "sell", "sales", "farmers", "settings"].includes(initialView)
+        ? initialView
+        : "dashboard"
+    );
+  }
+
+  // =========================================================================
+  // DATA LOADING & UNIFIED CRUD
+  // =========================================================================
+
+  async function loadAllData() {
+    if (state.mode === "cloud") {
+      const [pRes, fRes, bRes, sRes, siRes] = await Promise.all([
+        state.supabase.from("products").select("*").order("name", { ascending: true }),
+        state.supabase.from("farmers").select("*").order("name", { ascending: true }),
+        state.supabase.from("inventory_batches").select("*").order("purchase_date", { ascending: false }).order("created_at", { ascending: false }),
+        state.supabase.from("sales").select("*").order("sale_date", { ascending: false }).order("created_at", { ascending: false }),
+        state.supabase.from("sale_items").select("*").order("created_at", { ascending: true })
+      ]);
+
+      const err = pRes.error || fRes.error || bRes.error || sRes.error || siRes.error;
+      if (err) {
+        showToast("Database error: " + err.message, "error");
+        return;
+      }
+      state.products = pRes.data || [];
+      state.farmers = fRes.data || [];
+      state.batches = bRes.data || [];
+      state.sales = sRes.data || [];
+      state.saleItems = siRes.data || [];
+    } else {
+      const db = readLocalDB();
+      state.products = db.products.sort((a, b) => a.name.localeCompare(b.name));
+      state.farmers = db.farmers.sort((a, b) => a.name.localeCompare(b.name));
+      state.batches = db.batches.sort((a, b) => (b.purchase_date || "").localeCompare(a.purchase_date || "") || (b.created_at || "").localeCompare(a.created_at || ""));
+      state.sales = db.sales.sort((a, b) => (b.sale_date || "").localeCompare(a.sale_date || "") || (b.created_at || "").localeCompare(a.created_at || ""));
+      state.saleItems = db.saleItems;
+    }
+    renderAll();
+  }
+
+  async function dbInsert(table, record) {
+    if (state.mode === "cloud") {
+      const { data, error } = await state.supabase.from(table).insert(record).select().single();
+      if (error) throw new Error(error.message);
+      return data;
+    } else {
+      const db = readLocalDB();
+      const mapKey = table === "inventory_batches" ? "batches" : table === "sale_items" ? "saleItems" : table;
+      const item = { id: record.id || generateId(), created_at: record.created_at || new Date().toISOString(), ...record };
+      db[mapKey].push(item);
+      writeLocalDB(db);
+      return item;
+    }
+  }
+
+  async function dbUpdate(table, id, patch) {
+    if (state.mode === "cloud") {
+      const { data, error } = await state.supabase.from(table).update(patch).eq("id", id).select().single();
+      if (error) throw new Error(error.message);
+      return data;
+    } else {
+      const db = readLocalDB();
+      const mapKey = table === "inventory_batches" ? "batches" : table === "sale_items" ? "saleItems" : table;
+      const idx = db[mapKey].findIndex((r) => r.id === id);
+      if (idx === -1) throw new Error("Record not found");
+      db[mapKey][idx] = { ...db[mapKey][idx], ...patch };
+      writeLocalDB(db);
+      return db[mapKey][idx];
+    }
+  }
+
+  async function dbDelete(table, id) {
+    if (state.mode === "cloud") {
+      const { error } = await state.supabase.from(table).delete().eq("id", id);
+      if (error) throw new Error(error.message);
+    } else {
+      const db = readLocalDB();
+      const mapKey = table === "inventory_batches" ? "batches" : table === "sale_items" ? "saleItems" : table;
+      db[mapKey] = db[mapKey].filter((r) => r.id !== id);
+      if (table === "products") {
+        db.batches = db.batches.filter((b) => b.product_id !== id);
+      }
+      if (table === "sales") {
+        db.saleItems = db.saleItems.filter((si) => si.sale_id !== id);
+      }
+      writeLocalDB(db);
+    }
+  }
+
+  // =========================================================================
+  // BUSINESS LOGIC: PRODUCT STOCK & FIFO COSTING
+  // =========================================================================
+
+  function getProductBatches(productId) {
+    return state.batches.filter((b) => b.product_id === productId);
+  }
+
+  function getProductStockSummary(product) {
+    const batches = getProductBatches(product.id);
+    let totalBought = 0;
+    let remaining = 0;
+    let stockValue = 0;
+    let totalBuySpend = 0;
+    const farmerNames = new Set();
+
+    batches.forEach((b) => {
+      const qb = Number(b.qty_bought) || 0;
+      const qr = Number(b.qty_remaining) || 0;
+      const rate = Number(b.buy_price_per_unit) || 0;
+      totalBought += qb;
+      remaining += qr;
+      stockValue += qr * rate;
+      totalBuySpend += Number(b.total_buy_cost) || qb * rate;
+      if (b.farmer_name) farmerNames.add(b.farmer_name);
+    });
+
+    const avgBuyPrice = remaining > 0
+      ? stockValue / remaining
+      : (totalBought > 0 ? totalBuySpend / totalBought : 0);
+
+    return {
+      product,
+      batches,
+      totalBought: round3(totalBought),
+      remaining: round3(remaining),
+      stockValue: round2(stockValue),
+      totalBuySpend: round2(totalBuySpend),
+      avgBuyPrice: round2(avgBuyPrice),
+      farmersList: Array.from(farmerNames)
+    };
+  }
+
+  /**
+   * Computes FIFO batch deduction for a given product and quantity,
+   * accounting for quantities already staged in `state.cart` (excluding `excludeCartIndex`).
+   */
+  function computeFifoAllocation(productId, qtyNeeded, cartExtraOffset = 0) {
+    const qty = Number(qtyNeeded) || 0;
+    const availableBatches = state.batches
+      .filter((b) => b.product_id === productId && Number(b.qty_remaining) > 0)
+      .slice()
+      .sort((a, b) => {
+        const dateCmp = (a.purchase_date || "").localeCompare(b.purchase_date || "");
+        if (dateCmp !== 0) return dateCmp;
+        return (a.created_at || "").localeCompare(b.created_at || "");
+      });
+
+    // Skip quantity already reserved by earlier cart items for this same product
+    let skipOffset = Number(cartExtraOffset) || 0;
+    let toAllocate = qty;
+    let totalCost = 0;
+    const allocations = [];
+
+    for (const batch of availableBatches) {
+      let rem = Number(batch.qty_remaining) || 0;
+      if (skipOffset > 0) {
+        const skipped = Math.min(rem, skipOffset);
+        rem = round3(rem - skipped);
+        skipOffset = round3(skipOffset - skipped);
+      }
+      if (rem <= 0) continue;
+      if (toAllocate <= 0) break;
+
+      const take = round3(Math.min(rem, toAllocate));
+      const unitCost = Number(batch.buy_price_per_unit) || 0;
+      totalCost += take * unitCost;
+      allocations.push({
+        batch_id: batch.id,
+        qty: take,
+        unit_cost: unitCost,
+        farmer_name: batch.farmer_name || ""
+      });
+      toAllocate = round3(toAllocate - take);
+    }
+
+    return {
+      ok: toAllocate <= 0.0001,
+      shortfall: Math.max(0, toAllocate),
+      totalCost: round2(totalCost),
+      allocations
+    };
+  }
+
+  function getCartQtyForProduct(productId) {
+    return state.cart
+      .filter((item) => item.productId === productId)
+      .reduce((sum, item) => sum + Number(item.qty), 0);
+  }
+
+  // =========================================================================
+  // RENDERING ALL VIEWS
+  // =========================================================================
+
+  function renderAll() {
+    populateDatalists();
+    renderDashboard();
+    renderInventory();
+    renderSellDropdown();
+    renderBillCart();
+    renderSalesHistory();
+    renderFarmersDirectory();
+    renderSettings();
+  }
+
+  function populateDatalists() {
+    const prodList = $("productSuggestions");
+    if (prodList) {
+      prodList.innerHTML = state.products
+        .map((p) => `<option value="${escapeHtml(p.name)}">${escapeHtml(p.name)} (${escapeHtml(p.unit)})</option>`)
+        .join("");
+    }
+    const farmList = $("farmerSuggestions");
+    if (farmList) {
+      farmList.innerHTML = state.farmers
+        .map((f) => `<option value="${escapeHtml(f.name)}">${escapeHtml(f.contact || "")}</option>`)
+        .join("");
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 1. DASHBOARD & PROFIT ANALYTICS
+  // -------------------------------------------------------------------------
+
+  function isDateInPeriod(dateStr) {
+    if (!dateStr) return state.dashPeriod === "all";
+    const today = todayISO();
+    if (state.dashPeriod === "all") return true;
+    if (state.dashPeriod === "today") return dateStr === today;
+    if (state.dashPeriod === "week") {
+      const d = new Date();
+      d.setDate(d.getDate() - 6);
+      const from = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+      return dateStr >= from && dateStr <= today;
+    }
+    if (state.dashPeriod === "month") {
+      return dateStr.slice(0, 7) === today.slice(0, 7);
+    }
+    if (state.dashPeriod === "custom") {
+      if (state.dashDateFrom && dateStr < state.dashDateFrom) return false;
+      if (state.dashDateTo && dateStr > state.dashDateTo) return false;
+      return true;
+    }
+    return true;
+  }
+
+  function renderDashboard() {
+    const filteredSales = state.sales.filter((s) => isDateInPeriod(s.sale_date));
+    const filteredBatches = state.batches.filter((b) => isDateInPeriod(b.purchase_date));
+
+    const totalRevenue = filteredSales.reduce((acc, s) => acc + (Number(s.total_revenue) || 0), 0);
+    const totalCogs = filteredSales.reduce((acc, s) => acc + (Number(s.total_cost) || 0), 0);
+    const totalProfit = filteredSales.reduce((acc, s) => acc + (Number(s.total_profit) || 0), 0);
+    const marginPct = totalRevenue > 0 ? (totalProfit / totalRevenue) * 100 : 0;
+
+    const totalPurchased = filteredBatches.reduce((acc, b) => acc + (Number(b.total_buy_cost) || 0), 0);
+
+    // Current stock value & pending farmer dues are always current totals
+    const currentStockVal = state.batches.reduce(
+      (acc, b) => acc + (Number(b.qty_remaining) || 0) * (Number(b.buy_price_per_unit) || 0),
+      0
+    );
+    const pendingFarmerDues = state.batches
+      .filter((b) => b.payment_status === "pending")
+      .reduce((acc, b) => acc + (Number(b.total_buy_cost) || 0), 0);
+
+    $("kpiRevenue").textContent = formatINR(totalRevenue);
+    $("kpiSalesCount").textContent = `${filteredSales.length} completed bill${filteredSales.length === 1 ? "" : "s"}`;
+
+    $("kpiCogs").textContent = formatINR(totalCogs);
+    $("kpiPurchasedTotal").textContent = `Purchased from farmers: ${formatINR(totalPurchased)}`;
+
+    $("kpiProfit").textContent = (totalProfit >= 0 ? "+" : "") + formatINR(totalProfit);
+    $("kpiMargin").textContent = `${marginPct.toFixed(1)}% profit margin`;
+
+    $("kpiStockValue").textContent = formatINR(currentStockVal);
+    $("kpiFarmerDues").textContent = `Farmer dues pending: ${formatINR(pendingFarmerDues)}`;
+
+    renderProfitChart(filteredSales);
+    renderAlertsWidget();
+    renderProductProfitTable(filteredSales);
+  }
+
+  function renderProfitChart(salesList) {
+    const container = $("profitChartContainer");
+    if (!salesList.length) {
+      container.innerHTML = `<div class="chart-empty">No sales in this period yet. Record a sale to see Revenue vs Cost &amp; Profit.</div>`;
+      return;
+    }
+
+    // Group by sale_date (most recent up to 10 days)
+    const grouped = {};
+    salesList.forEach((s) => {
+      const key = s.sale_date || "Unknown";
+      if (!grouped[key]) grouped[key] = { rev: 0, cost: 0, profit: 0 };
+      grouped[key].rev += Number(s.total_revenue) || 0;
+      grouped[key].cost += Number(s.total_cost) || 0;
+      grouped[key].profit += Number(s.total_profit) || 0;
+    });
+
+    const dates = Object.keys(grouped).sort().slice(-10);
+    const maxVal = Math.max(
+      1,
+      ...dates.map((d) => Math.max(grouped[d].rev, grouped[d].cost, Math.abs(grouped[d].profit)))
+    );
+
+    container.innerHTML = dates.map((d) => {
+      const g = grouped[d];
+      const hRev = Math.max(4, Math.round((g.rev / maxVal) * 155));
+      const hCost = Math.max(4, Math.round((g.cost / maxVal) * 155));
+      const hProf = Math.max(4, Math.round((Math.abs(g.profit) / maxVal) * 155));
+      const label = d.slice(5); // MM-DD
+      return `
+        <div class="chart-col" title="${escapeHtml(d)}: Revenue ${formatINR(g.rev)}, Cost ${formatINR(g.cost)}, Profit ${formatINR(g.profit)}">
+          <div class="chart-bars">
+            <div class="chart-bar bar-rev" style="height:${hRev}px"></div>
+            <div class="chart-bar bar-cost" style="height:${hCost}px"></div>
+            <div class="chart-bar ${g.profit >= 0 ? "bar-profit" : "bar-loss"}" style="height:${hProf}px"></div>
+          </div>
+          <div class="chart-label">${escapeHtml(label)}</div>
+        </div>
+      `;
+    }).join("");
+  }
+
+  function renderAlertsWidget() {
+    const list = $("alertsList");
+    const alerts = [];
+
+    state.products.forEach((p) => {
+      const sum = getProductStockSummary(p);
+      const thresh = Number(p.low_stock_alert) || 0;
+      if (sum.remaining <= 0) {
+        alerts.push({
+          type: "danger",
+          title: `${p.name} is Out of Stock`,
+          sub: `Last bought from: ${sum.farmersList[0] || "N/A"}`,
+          action: `<button type="button" class="btn btn-sm btn-outline" data-restock-prod="${escapeHtml(p.id)}">Restock</button>`
+        });
+      } else if (sum.remaining <= thresh) {
+        alerts.push({
+          type: "warn",
+          title: `Low Stock: ${p.name}`,
+          sub: `Only ${formatQty(sum.remaining, p.unit)} remaining`,
+          action: `<button type="button" class="btn btn-sm btn-outline" data-restock-prod="${escapeHtml(p.id)}">+ Buy</button>`
+        });
+      }
+    });
+
+    state.batches.filter((b) => b.payment_status === "pending").forEach((b) => {
+      alerts.push({
+        type: "warn",
+        title: `Pending Payment to ${b.farmer_name}`,
+        sub: `${formatINR(b.total_buy_cost)} · ${b.purchase_date}`,
+        action: `<button type="button" class="btn btn-sm btn-primary" data-mark-batch-paid="${escapeHtml(b.id)}">Mark Paid</button>`
+      });
+    });
+
+    state.sales.filter((s) => s.payment_status === "pending").forEach((s) => {
+      alerts.push({
+        type: "warn",
+        title: `Customer Due (${s.customer_name})`,
+        sub: `Bill ${s.bill_number} · ${formatINR(s.total_revenue)}`,
+        action: `<button type="button" class="btn btn-sm btn-primary" data-mark-sale-paid="${escapeHtml(s.id)}">Paid ✓</button>`
+      });
+    });
+
+    if (!alerts.length) {
+      list.innerHTML = `<div class="empty-state">All stock levels &amp; payments look healthy!</div>`;
+      return;
+    }
+
+    list.innerHTML = alerts.map((a) => `
+      <div class="alert-item alert-${a.type}">
+        <div>
+          <strong>${escapeHtml(a.title)}</strong>
+          <small>${escapeHtml(a.sub)}</small>
+        </div>
+        ${a.action}
+      </div>
+    `).join("");
+  }
+
+  function renderProductProfitTable(filteredSales) {
+    const body = $("productProfitTableBody");
+    const saleIdsSet = new Set(filteredSales.map((s) => s.id));
+    const filteredSaleItems = state.saleItems.filter((si) => saleIdsSet.has(si.sale_id));
+
+    if (!state.products.length && !filteredSaleItems.length) {
+      body.innerHTML = `<tr><td colspan="8" class="empty-state">No products recorded yet. Click "+ Buy from Farmer" to add inventory.</td></tr>`;
+      return;
+    }
+
+    const rows = state.products.map((p) => {
+      const sum = getProductStockSummary(p);
+      const pSales = filteredSaleItems.filter((si) => si.product_id === p.id);
+      const qtySold = pSales.reduce((a, x) => a + (Number(x.qty_sold) || 0), 0);
+      const rev = pSales.reduce((a, x) => a + (Number(x.line_revenue) || 0), 0);
+      const cost = pSales.reduce((a, x) => a + (Number(x.line_cost) || 0), 0);
+      const profit = pSales.reduce((a, x) => a + (Number(x.line_profit) || 0), 0);
+      const margin = rev > 0 ? (profit / rev) * 100 : 0;
+
+      return `
+        <tr>
+          <td><strong>${escapeHtml(p.name)}</strong><span class="sub-text">${escapeHtml(p.category)}</span></td>
+          <td class="num">${escapeHtml(formatQty(sum.totalBought, p.unit))}</td>
+          <td class="num">${escapeHtml(formatQty(qtySold, p.unit))}</td>
+          <td class="num"><strong>${escapeHtml(formatQty(sum.remaining, p.unit))}</strong></td>
+          <td class="num">${formatINR(rev)}</td>
+          <td class="num">${formatINR(cost)}</td>
+          <td class="num ${profit >= 0 ? "profit-pos" : "profit-neg"}">${profit >= 0 ? "+" : ""}${formatINR(profit)}</td>
+          <td class="num">${margin.toFixed(1)}%</td>
+        </tr>
+      `;
+    });
+
+    body.innerHTML = rows.join("");
+  }
+
+  // -------------------------------------------------------------------------
+  // 2. INVENTORY & FARMER PURCHASES
+  // -------------------------------------------------------------------------
+
+  function renderInventory() {
+    const search = ($("invSearchInput").value || "").trim().toLowerCase();
+    const cat = $("invCategoryFilter").value;
+    const statusFilter = $("invStatusFilter").value;
+
+    // Toggle panels
+    if (state.invSubTab === "summary") {
+      $("invSummaryPanel").classList.remove("hidden");
+      $("invBatchesPanel").classList.add("hidden");
+    } else {
+      $("invSummaryPanel").classList.add("hidden");
+      $("invBatchesPanel").classList.remove("hidden");
+    }
+
+    // 1. Product Summary Table
+    const summaryRows = state.products
+      .map((p) => getProductStockSummary(p))
+      .filter((s) => {
+        if (cat !== "all" && s.product.category !== cat) return false;
+        if (search) {
+          const hay = `${s.product.name} ${s.product.category} ${s.farmersList.join(" ")}`.toLowerCase();
+          if (!hay.includes(search)) return false;
+        }
+        const thresh = Number(s.product.low_stock_alert) || 0;
+        const hasDue = s.batches.some((b) => b.payment_status === "pending");
+        if (statusFilter === "in_stock" && s.remaining <= 0) return false;
+        if (statusFilter === "low_stock" && !(s.remaining > 0 && s.remaining <= thresh)) return false;
+        if (statusFilter === "out_of_stock" && s.remaining > 0) return false;
+        if (statusFilter === "due" && !hasDue) return false;
+        return true;
+      });
+
+    const summaryBody = $("invSummaryBody");
+    if (!summaryRows.length) {
+      summaryBody.innerHTML = `<tr><td colspan="8" class="empty-state">No matching products found. Click "+ Add Stock / Farmer Purchase" to begin.</td></tr>`;
+    } else {
+      summaryBody.innerHTML = summaryRows.map((s) => {
+        const p = s.product;
+        const thresh = Number(p.low_stock_alert) || 0;
+        let statusBadge = `<span class="badge badge-green">In Stock</span>`;
+        if (s.remaining <= 0) statusBadge = `<span class="badge badge-red">Out of Stock</span>`;
+        else if (s.remaining <= thresh) statusBadge = `<span class="badge badge-amber">Low Stock</span>`;
+
+        return `
+          <tr>
+            <td>
+              <strong>${escapeHtml(p.name)}</strong>
+              <span class="sub-text">${escapeHtml(p.category)} · Unit: ${escapeHtml(p.unit)}</span>
+            </td>
+            <td class="num"><strong>${escapeHtml(formatQty(s.remaining, p.unit))}</strong></td>
+            <td class="num">${formatINR(s.avgBuyPrice)} <span class="sub-text">per ${escapeHtml(p.unit)}</span></td>
+            <td class="num">${formatINR(p.default_sell_price)} <span class="sub-text">per ${escapeHtml(p.unit)}</span></td>
+            <td class="num">${formatINR(s.stockValue)}</td>
+            <td>${s.farmersList.length ? escapeHtml(s.farmersList.join(", ")) : "—"}</td>
+            <td>${statusBadge}</td>
+            <td class="actions-col">
+              <div class="row-actions">
+                <button type="button" class="btn btn-sm btn-primary" data-restock-prod="${escapeHtml(p.id)}">+ Stock</button>
+                ${s.remaining > 0 ? `<button type="button" class="btn btn-sm btn-gold" data-sell-prod="${escapeHtml(p.id)}">Sell</button>` : ""}
+                <button type="button" class="btn btn-sm btn-outline" data-edit-prod="${escapeHtml(p.id)}">Edit</button>
+              </div>
+            </td>
+          </tr>
+        `;
+      }).join("");
+    }
+
+    // 2. Farmer Purchase Batches Ledger
+    const prodMap = new Map(state.products.map((p) => [p.id, p]));
+    const batchRows = state.batches.filter((b) => {
+      const p = prodMap.get(b.product_id);
+      if (cat !== "all" && (!p || p.category !== cat)) return false;
+      if (search) {
+        const hay = `${p ? p.name : ""} ${b.farmer_name} ${b.farmer_contact} ${b.notes || ""}`.toLowerCase();
+        if (!hay.includes(search)) return false;
+      }
+      if (statusFilter === "due" && b.payment_status !== "pending") return false;
+      if (statusFilter === "in_stock" && Number(b.qty_remaining) <= 0) return false;
+      if (statusFilter === "out_of_stock" && Number(b.qty_remaining) > 0) return false;
+      return true;
+    });
+
+    const batchesBody = $("invBatchesBody");
+    if (!batchRows.length) {
+      batchesBody.innerHTML = `<tr><td colspan="9" class="empty-state">No farmer purchase batches recorded yet.</td></tr>`;
+    } else {
+      batchesBody.innerHTML = batchRows.map((b) => {
+        const p = prodMap.get(b.product_id);
+        const unit = p ? p.unit : "";
+        const payBadge = b.payment_status === "paid"
+          ? `<button type="button" class="badge badge-green badge-clickable" data-toggle-batch-pay="${escapeHtml(b.id)}" title="Click to mark Pending">Paid ✓</button>`
+          : `<button type="button" class="badge badge-amber badge-clickable" data-toggle-batch-pay="${escapeHtml(b.id)}" title="Click to mark Paid">Due / Pending</button>`;
+
+        const contactHtml = b.farmer_contact
+          ? `<a class="sub-text" href="tel:${escapeHtml(b.farmer_contact)}">📞 ${escapeHtml(b.farmer_contact)}</a>`
+          : `<span class="sub-text">No phone</span>`;
+
+        return `
+          <tr>
+            <td>${escapeHtml(b.purchase_date)}</td>
+            <td><strong>${escapeHtml(p ? p.name : "Deleted Product")}</strong>${b.notes ? `<span class="sub-text">${escapeHtml(b.notes)}</span>` : ""}</td>
+            <td><strong>${escapeHtml(b.farmer_name)}</strong>${contactHtml}</td>
+            <td class="num">${escapeHtml(formatQty(b.qty_bought, unit))}</td>
+            <td class="num"><strong>${escapeHtml(formatQty(b.qty_remaining, unit))}</strong></td>
+            <td class="num">${formatINR(b.buy_price_per_unit)}/${escapeHtml(unit)}</td>
+            <td class="num"><strong>${formatINR(b.total_buy_cost)}</strong></td>
+            <td>${payBadge}</td>
+            <td class="actions-col">
+              <div class="row-actions">
+                <button type="button" class="btn btn-sm btn-outline" data-edit-batch="${escapeHtml(b.id)}">Edit</button>
+                <button type="button" class="btn btn-sm btn-danger" data-delete-batch="${escapeHtml(b.id)}">Del</button>
+              </div>
+            </td>
+          </tr>
+        `;
+      }).join("");
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 3. SELL / BILLING VIEW
+  // -------------------------------------------------------------------------
+
+  function renderSellDropdown() {
+    const select = $("sellProductSelect");
+    const prevVal = select.value;
+    const inStock = state.products
+      .map((p) => getProductStockSummary(p))
+      .filter((s) => s.remaining - getCartQtyForProduct(s.product.id) > 0.0001);
+
+    if (!inStock.length) {
+      select.innerHTML = `<option value="">-- No products in stock (Add stock first) --</option>`;
+      $("sellStockInfo").textContent = "Add inventory from a farmer first to start selling.";
+      return;
+    }
+
+    select.innerHTML = `<option value="">-- Choose a product in stock --</option>` +
+      inStock.map((s) => {
+        const leftAfterCart = round3(s.remaining - getCartQtyForProduct(s.product.id));
+        return `<option value="${escapeHtml(s.product.id)}">${escapeHtml(s.product.name)} — ${escapeHtml(formatQty(leftAfterCart, s.product.unit))} left (Avg cost ${formatINR(s.avgBuyPrice)}/${escapeHtml(s.product.unit)})</option>`;
+      }).join("");
+
+    if (prevVal && inStock.some((s) => s.product.id === prevVal)) {
+      select.value = prevVal;
+    }
+    onSellProductChanged();
+  }
+
+  function onSellProductChanged() {
+    const prodId = $("sellProductSelect").value;
+    const p = state.products.find((x) => x.id === prodId);
+    if (!p) {
+      $("sellUnitLabel").textContent = "unit";
+      $("sellUnitLabelPrice").textContent = "unit";
+      $("sellStockInfo").textContent = "";
+      $("liveLinePreview").classList.add("hidden");
+      return;
+    }
+    const sum = getProductStockSummary(p);
+    const alreadyInCart = getCartQtyForProduct(p.id);
+    const available = round3(sum.remaining - alreadyInCart);
+
+    $("sellUnitLabel").textContent = p.unit;
+    $("sellUnitLabelPrice").textContent = p.unit;
+    $("sellQty").max = available;
+    $("sellStockInfo").textContent = `Available to sell: ${formatQty(available, p.unit)} · Avg Buy Price: ${formatINR(sum.avgBuyPrice)}/${p.unit}`;
+
+    if (!$("sellUnitPrice").value || Number($("sellUnitPrice").value) === 0 || $("sellUnitPrice").dataset.autoProd !== p.id) {
+      $("sellUnitPrice").value = Number(p.default_sell_price) > 0 ? Number(p.default_sell_price) : "";
+      $("sellUnitPrice").dataset.autoProd = p.id;
+    }
+    updateSellLinePreview();
+  }
+
+  function updateSellLinePreview(source = "unitPrice") {
+    const prodId = $("sellProductSelect").value;
+    const p = state.products.find((x) => x.id === prodId);
+    const qty = Number($("sellQty").value) || 0;
+
+    if (source === "lineTotal") {
+      const total = Number($("sellLineTotal").value) || 0;
+      if (qty > 0) {
+        $("sellUnitPrice").value = round2(total / qty);
+      }
+    } else {
+      const unitPrice = Number($("sellUnitPrice").value) || 0;
+      if (qty > 0 && unitPrice >= 0) {
+        $("sellLineTotal").value = round2(qty * unitPrice);
+      } else {
+        $("sellLineTotal").value = "";
+      }
+    }
+
+    const unitPrice = Number($("sellUnitPrice").value) || 0;
+    const previewBox = $("liveLinePreview");
+    if (!p || qty <= 0) {
+      previewBox.classList.add("hidden");
+      return;
+    }
+
+    const alreadyInCart = getCartQtyForProduct(p.id);
+    const fifo = computeFifoAllocation(p.id, qty, alreadyInCart);
+    const lineRevenue = round2(qty * unitPrice);
+    const lineCost = fifo.totalCost;
+    const lineProfit = round2(lineRevenue - lineCost);
+    const margin = lineRevenue > 0 ? (lineProfit / lineRevenue) * 100 : 0;
+
+    previewBox.classList.remove("hidden");
+    previewBox.classList.toggle("is-loss", lineProfit < 0);
+    $("prevLineRevenue").textContent = formatINR(lineRevenue);
+    $("prevLineCost").textContent = fifo.ok ? formatINR(lineCost) : `Exceeds stock by ${formatQty(fifo.shortfall, p.unit)}`;
+    $("prevLineProfit").textContent = `${lineProfit >= 0 ? "+" : ""}${formatINR(lineProfit)} (${margin.toFixed(1)}%)`;
+  }
+
+  function buildValidatedSellLine() {
+    const prodId = $("sellProductSelect").value;
+    const p = state.products.find((x) => x.id === prodId);
+    if (!p) {
+      showToast("Please select a product from stock.", "error");
+      return null;
+    }
+    const qty = Number($("sellQty").value);
+    const unitPrice = Number($("sellUnitPrice").value);
+    if (!qty || qty <= 0) {
+      showToast("Enter a valid quantity to sell.", "error");
+      return null;
+    }
+    if (isNaN(unitPrice) || unitPrice < 0) {
+      showToast("Enter a valid selling price.", "error");
+      return null;
+    }
+
+    const alreadyInCart = getCartQtyForProduct(p.id);
+    const fifo = computeFifoAllocation(p.id, qty, alreadyInCart);
+    if (!fifo.ok) {
+      showToast(`Not enough stock! Short by ${formatQty(fifo.shortfall, p.unit)}.`, "error");
+      return null;
+    }
+
+    const lineRevenue = round2(qty * unitPrice);
+    const lineCost = fifo.totalCost;
+    const lineProfit = round2(lineRevenue - lineCost);
+
+    return {
+      productId: p.id,
+      productName: p.name,
+      unit: p.unit,
+      qty: round3(qty),
+      sellPricePerUnit: round2(unitPrice),
+      lineRevenue,
+      lineCost,
+      lineProfit
+    };
+  }
+
+  function renderBillCart() {
+    const list = $("billCartList");
+    const clearBtn = $("clearCartBtn");
+    const completeBtn = $("completeBillBtn");
+
+    if (!state.cart.length) {
+      list.innerHTML = `<div class="empty-cart">No items added yet. Select a product on the left to add it to this bill.</div>`;
+      clearBtn.classList.add("hidden");
+      completeBtn.disabled = true;
+      $("billTotalRevenue").textContent = "₹0.00";
+      $("billTotalCost").textContent = "₹0.00";
+      $("billTotalProfit").textContent = "₹0.00 (0%)";
+      return;
+    }
+
+    clearBtn.classList.remove("hidden");
+    completeBtn.disabled = false;
+
+    let totRev = 0;
+    let totCost = 0;
+    let totProfit = 0;
+
+    list.innerHTML = state.cart.map((item, idx) => {
+      totRev += item.lineRevenue;
+      totCost += item.lineCost;
+      totProfit += item.lineProfit;
+      return `
+        <div class="cart-item">
+          <div class="cart-item-info">
+            <strong>${escapeHtml(item.productName)}</strong>
+            <small>${escapeHtml(formatQty(item.qty, item.unit))} × ${formatINR(item.sellPricePerUnit)} · Cost ${formatINR(item.lineCost)}</small>
+          </div>
+          <div class="cart-item-right">
+            <div>
+              <strong class="tabular">${formatINR(item.lineRevenue)}</strong>
+              <small class="sub-text ${item.lineProfit >= 0 ? "profit-pos" : "profit-neg"}">
+                Profit ${item.lineProfit >= 0 ? "+" : ""}${formatINR(item.lineProfit)}
+              </small>
+            </div>
+            <button type="button" class="cart-item-remove" data-remove-cart="${idx}" title="Remove">×</button>
+          </div>
+        </div>
+      `;
+    }).join("");
+
+    const margin = totRev > 0 ? (totProfit / totRev) * 100 : 0;
+    $("billTotalRevenue").textContent = formatINR(totRev);
+    $("billTotalCost").textContent = formatINR(totCost);
+    const profitLine = $("billTotalProfit").closest(".bill-total-line");
+    profitLine.classList.toggle("is-loss", totProfit < 0);
+    $("billTotalProfit").textContent = `${totProfit >= 0 ? "+" : ""}${formatINR(totProfit)} (${margin.toFixed(1)}%)`;
+  }
+
+  async function finalizeBillSale() {
+    if (!state.cart.length) return;
+
+    const btn = $("completeBillBtn");
+    btn.disabled = true;
+    btn.textContent = "Processing Sale...";
+
+    try {
+      // Recalculate exact FIFO allocations fresh against current stock
+      const reservedOffset = {};
+      const preparedItems = [];
+      const batchNewRemainings = new Map();
+
+      for (const item of state.cart) {
+        const offset = reservedOffset[item.productId] || 0;
+        const fifo = computeFifoAllocation(item.productId, item.qty, offset);
+        if (!fifo.ok) {
+          throw new Error(`Insufficient stock for ${item.productName} (short by ${formatQty(fifo.shortfall, item.unit)})`);
+        }
+        reservedOffset[item.productId] = round3(offset + item.qty);
+
+        // Track cumulative batch deductions
+        fifo.allocations.forEach((al) => {
+          const origBatch = state.batches.find((b) => b.id === al.batch_id);
+          const cur = batchNewRemainings.has(al.batch_id)
+            ? batchNewRemainings.get(al.batch_id)
+            : Number(origBatch.qty_remaining);
+          batchNewRemainings.set(al.batch_id, round3(Math.max(0, cur - al.qty)));
+        });
+
+        const lineCost = fifo.totalCost;
+        const lineProfit = round2(item.lineRevenue - lineCost);
+
+        preparedItems.push({
+          ...item,
+          lineCost,
+          lineProfit,
+          allocations: fifo.allocations
+        });
+      }
+
+      const totalRevenue = round2(preparedItems.reduce((s, x) => s + x.lineRevenue, 0));
+      const totalCost = round2(preparedItems.reduce((s, x) => s + x.lineCost, 0));
+      const totalProfit = round2(totalRevenue - totalCost);
+
+      const billNumber = "GO-" + new Date().toISOString().replace(/[-:T.Z]/g, "").slice(2, 12);
+      const paymentMode = $("salePaymentMode").value || "UPI";
+      const saleRecord = {
+        bill_number: billNumber,
+        customer_name: ($("saleCustomerName").value || "").trim() || "Walk-in Customer",
+        customer_contact: ($("saleCustomerPhone").value || "").trim(),
+        payment_mode: paymentMode,
+        payment_status: paymentMode === "Pending" ? "pending" : "paid",
+        total_revenue: totalRevenue,
+        total_cost: totalCost,
+        total_profit: totalProfit,
+        sale_date: $("saleDate").value || todayISO(),
+        notes: ($("saleNotes").value || "").trim()
+      };
+
+      const insertedSale = await dbInsert("sales", saleRecord);
+
+      for (const item of preparedItems) {
+        await dbInsert("sale_items", {
+          sale_id: insertedSale.id,
+          product_id: item.productId,
+          product_name: item.productName,
+          unit: item.unit,
+          qty_sold: item.qty,
+          sell_price_per_unit: item.sellPricePerUnit,
+          line_revenue: item.lineRevenue,
+          line_cost: item.lineCost,
+          line_profit: item.lineProfit,
+          batch_allocations: item.allocations
+        });
+      }
+
+      for (const [batchId, newRem] of batchNewRemainings.entries()) {
+        await dbUpdate("inventory_batches", batchId, { qty_remaining: newRem });
+      }
+
+      // Reset cart & inputs
+      state.cart = [];
+      $("saleCustomerName").value = "";
+      $("saleCustomerPhone").value = "";
+      $("saleNotes").value = "";
+      $("sellQty").value = "";
+      $("sellLineTotal").value = "";
+
+      await loadAllData();
+      showToast(`Sale ${billNumber} completed! Net Profit: ${formatINR(totalProfit)}`, "success");
+      openReceiptModal(insertedSale.id);
+    } catch (err) {
+      showToast("Error completing sale: " + err.message, "error");
+    } finally {
+      btn.disabled = state.cart.length === 0;
+      btn.textContent = "Complete Sale & Deduct Stock ✓";
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 4. SALES HISTORY & RECEIPT MODAL
+  // -------------------------------------------------------------------------
+
+  function renderSalesHistory() {
+    const search = ($("salesSearchInput").value || "").trim().toLowerCase();
+    const statusFilter = $("salesStatusFilter").value;
+
+    const itemsBySale = new Map();
+    state.saleItems.forEach((si) => {
+      if (!itemsBySale.has(si.sale_id)) itemsBySale.set(si.sale_id, []);
+      itemsBySale.get(si.sale_id).push(si);
+    });
+
+    const filtered = state.sales.filter((s) => {
+      if (statusFilter !== "all" && s.payment_status !== statusFilter) return false;
+      if (search) {
+        const items = itemsBySale.get(s.id) || [];
+        const itemsText = items.map((i) => i.product_name).join(" ");
+        const hay = `${s.bill_number} ${s.customer_name} ${s.customer_contact} ${itemsText}`.toLowerCase();
+        if (!hay.includes(search)) return false;
+      }
+      return true;
+    });
+
+    const sumRev = filtered.reduce((a, s) => a + (Number(s.total_revenue) || 0), 0);
+    const sumCost = filtered.reduce((a, s) => a + (Number(s.total_cost) || 0), 0);
+    const sumProf = filtered.reduce((a, s) => a + (Number(s.total_profit) || 0), 0);
+    $("salesSummaryStrip").innerHTML = `
+      <span>Bills: <strong>${filtered.length}</strong></span>
+      <span>Revenue: <strong>${formatINR(sumRev)}</strong></span>
+      <span>Cost: <strong>${formatINR(sumCost)}</strong></span>
+      <span class="${sumProf >= 0 ? "profit-pos" : "profit-neg"}">Profit: ${sumProf >= 0 ? "+" : ""}${formatINR(sumProf)}</span>
+    `;
+
+    const body = $("salesHistoryBody");
+    if (!filtered.length) {
+      body.innerHTML = `<tr><td colspan="9" class="empty-state">No sales recorded yet. Go to "Sell &amp; Billing" to record your first sale.</td></tr>`;
+      return;
+    }
+
+    body.innerHTML = filtered.map((s) => {
+      const items = itemsBySale.get(s.id) || [];
+      const itemSummary = items.map((i) => `${i.product_name} (${formatQty(i.qty_sold, i.unit)})`).join(", ");
+      const prof = Number(s.total_profit) || 0;
+      const payBadge = s.payment_status === "paid"
+        ? `<button type="button" class="badge badge-green badge-clickable" data-toggle-sale-pay="${escapeHtml(s.id)}" title="Click to toggle">${escapeHtml(s.payment_mode)} · Paid</button>`
+        : `<button type="button" class="badge badge-amber badge-clickable" data-toggle-sale-pay="${escapeHtml(s.id)}" title="Click to mark Paid">Pending</button>`;
+
+      return `
+        <tr>
+          <td><strong>${escapeHtml(s.bill_number)}</strong></td>
+          <td>${escapeHtml(s.sale_date)}</td>
+          <td><strong>${escapeHtml(s.customer_name)}</strong>${s.customer_contact ? `<span class="sub-text">${escapeHtml(s.customer_contact)}</span>` : ""}</td>
+          <td>${escapeHtml(itemSummary || "—")}</td>
+          <td class="num">${formatINR(s.total_revenue)}</td>
+          <td class="num">${formatINR(s.total_cost)}</td>
+          <td class="num ${prof >= 0 ? "profit-pos" : "profit-neg"}">${prof >= 0 ? "+" : ""}${formatINR(prof)}</td>
+          <td>${payBadge}</td>
+          <td class="actions-col">
+            <div class="row-actions">
+              <button type="button" class="btn btn-sm btn-outline" data-view-receipt="${escapeHtml(s.id)}">Bill</button>
+              <button type="button" class="btn btn-sm btn-danger" data-void-sale="${escapeHtml(s.id)}" title="Cancel sale and restore stock">Void</button>
+            </div>
+          </td>
+        </tr>
+      `;
+    }).join("");
+  }
+
+  function openReceiptModal(saleId) {
+    const sale = state.sales.find((s) => s.id === saleId);
+    if (!sale) return;
+    const items = state.saleItems.filter((si) => si.sale_id === saleId);
+
+    const rowsHtml = items.map((i) => `
+      <tr>
+        <td>${escapeHtml(i.product_name)}</td>
+        <td class="num">${escapeHtml(formatQty(i.qty_sold, i.unit))}</td>
+        <td class="num">${formatINR(i.sell_price_per_unit)}</td>
+        <td class="num">${formatINR(i.line_revenue)}</td>
+      </tr>
+    `).join("");
+
+    $("receiptPrintArea").innerHTML = `
+      <div class="receipt-box">
+        <div class="receipt-brand">
+          <h2>GORKHA ORIGINS</h2>
+          <p>Shelpu, Bara Sittong, Khasmahal, Kurseong, Darjeeling 734008</p>
+          <p>Ph: +91 90830 34515 / +91 62967 37457</p>
+        </div>
+        <div class="receipt-meta">
+          <div>
+            <strong>Bill #:</strong> ${escapeHtml(sale.bill_number)}<br>
+            <strong>Date:</strong> ${escapeHtml(sale.sale_date)}
+          </div>
+          <div>
+            <strong>Customer:</strong> ${escapeHtml(sale.customer_name)}<br>
+            ${sale.customer_contact ? `<strong>Phone:</strong> ${escapeHtml(sale.customer_contact)}<br>` : ""}
+            <strong>Payment:</strong> ${escapeHtml(sale.payment_mode)} (${escapeHtml(sale.payment_status.toUpperCase())})
+          </div>
+        </div>
+        <table class="receipt-table">
+          <thead>
+            <tr>
+              <th>Item</th>
+              <th class="num">Qty</th>
+              <th class="num">Rate</th>
+              <th class="num">Amount</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+        <div class="receipt-totals">
+          <div><strong>Total Bill Amount</strong><strong>${formatINR(sale.total_revenue)}</strong></div>
+          <div class="no-print-row" style="color:#656e61;font-size:12px;">
+            <span>Internal Cost (Farmer Buy Cost)</span>
+            <span>${formatINR(sale.total_cost)}</span>
+          </div>
+          <div class="no-print-row" style="color:${Number(sale.total_profit) >= 0 ? "#17723d" : "#b52b27"};font-weight:700;">
+            <span>Internal Net Profit</span>
+            <span>${Number(sale.total_profit) >= 0 ? "+" : ""}${formatINR(sale.total_profit)}</span>
+          </div>
+        </div>
+        ${sale.notes ? `<p style="font-size:11.5px;color:#656e61;margin:10px 0 0;">Note: ${escapeHtml(sale.notes)}</p>` : ""}
+      </div>
+    `;
+    openModal("receiptModal");
+  }
+
+  async function voidSale(saleId) {
+    const sale = state.sales.find((s) => s.id === saleId);
+    if (!sale) return;
+    if (!confirm(`Void bill ${sale.bill_number} (${formatINR(sale.total_revenue)}) and restore sold quantities back to inventory?`)) {
+      return;
+    }
+
+    try {
+      const items = state.saleItems.filter((si) => si.sale_id === saleId);
+      const restoreMap = new Map();
+
+      items.forEach((si) => {
+        const allocs = Array.isArray(si.batch_allocations) ? si.batch_allocations : [];
+        allocs.forEach((al) => {
+          if (!al.batch_id) return;
+          restoreMap.set(al.batch_id, round3((restoreMap.get(al.batch_id) || 0) + (Number(al.qty) || 0)));
+        });
+      });
+
+      for (const [batchId, addBack] of restoreMap.entries()) {
+        const batch = state.batches.find((b) => b.id === batchId);
+        if (batch) {
+          const restored = round3(Math.min(Number(batch.qty_bought), Number(batch.qty_remaining) + addBack));
+          await dbUpdate("inventory_batches", batchId, { qty_remaining: restored });
+        }
+      }
+
+      await dbDelete("sales", saleId);
+      await loadAllData();
+      showToast(`Bill ${sale.bill_number} voided & stock restored.`, "success");
+    } catch (err) {
+      showToast("Failed to void sale: " + err.message, "error");
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 5. FARMERS DIRECTORY
+  // -------------------------------------------------------------------------
+
+  function renderFarmersDirectory() {
+    const search = ($("farmersSearchInput").value || "").trim().toLowerCase();
+    const duesFilter = $("farmersDuesFilter").value;
+    const prodMap = new Map(state.products.map((p) => [p.id, p]));
+
+    const rows = state.farmers.map((f) => {
+      const fBatches = state.batches.filter(
+        (b) => b.farmer_id === f.id || (!b.farmer_id && b.farmer_name.toLowerCase() === f.name.toLowerCase())
+      );
+      const totalBoughtAmt = fBatches.reduce((a, b) => a + (Number(b.total_buy_cost) || 0), 0);
+      const pendingAmt = fBatches
+        .filter((b) => b.payment_status === "pending")
+        .reduce((a, b) => a + (Number(b.total_buy_cost) || 0), 0);
+      const prodNames = Array.from(
+        new Set(fBatches.map((b) => (prodMap.get(b.product_id) ? prodMap.get(b.product_id).name : "")).filter(Boolean))
+      );
+
+      return { farmer: f, totalBoughtAmt, pendingAmt, prodNames };
+    }).filter((r) => {
+      if (duesFilter === "pending" && r.pendingAmt <= 0) return false;
+      if (search) {
+        const hay = `${r.farmer.name} ${r.farmer.contact} ${r.farmer.village} ${r.prodNames.join(" ")}`.toLowerCase();
+        if (!hay.includes(search)) return false;
+      }
+      return true;
+    });
+
+    const body = $("farmersTableBody");
+    if (!rows.length) {
+      body.innerHTML = `<tr><td colspan="7" class="empty-state">No farmers recorded yet. They are added automatically when you buy stock, or click "+ Add Farmer".</td></tr>`;
+      return;
+    }
+
+    body.innerHTML = rows.map((r) => {
+      const f = r.farmer;
+      const phoneLink = f.contact
+        ? `<a href="tel:${escapeHtml(f.contact)}">📞 ${escapeHtml(f.contact)}</a>`
+        : "—";
+      return `
+        <tr>
+          <td><strong>${escapeHtml(f.name)}</strong>${f.notes ? `<span class="sub-text">${escapeHtml(f.notes)}</span>` : ""}</td>
+          <td>${phoneLink}</td>
+          <td>${escapeHtml(f.village || "—")}</td>
+          <td>${r.prodNames.length ? escapeHtml(r.prodNames.join(", ")) : "—"}</td>
+          <td class="num">${formatINR(r.totalBoughtAmt)}</td>
+          <td class="num">${r.pendingAmt > 0 ? `<span class="badge badge-amber">${formatINR(r.pendingAmt)}</span>` : `<span class="badge badge-green">Settled</span>`}</td>
+          <td class="actions-col">
+            <div class="row-actions">
+              <button type="button" class="btn btn-sm btn-primary" data-buy-farmer="${escapeHtml(f.id)}">+ Buy Stock</button>
+              <button type="button" class="btn btn-sm btn-outline" data-edit-farmer="${escapeHtml(f.id)}">Edit</button>
+            </div>
+          </td>
+        </tr>
+      `;
+    }).join("");
+  }
+
+  // -------------------------------------------------------------------------
+  // 6. SETTINGS, BACKUP & SAMPLE DATA
+  // -------------------------------------------------------------------------
+
+  function renderSettings() {
+    const cfg = getCloudConfig();
+    if (state.mode === "cloud") {
+      $("settingsSyncDesc").textContent = "Your console is connected to Supabase Cloud Database. All inventory, farmer records, and sales sync automatically across devices.";
+      $("settingsSupabaseBox").innerHTML = `
+        <strong>Project URL:</strong> <code>${escapeHtml(cfg.url)}</code><br>
+        <strong>Config Source:</strong> ${cfg.isFromFile ? "<code>manage/config.js</code> (Permanent for all devices)" : "Browser temporary override (remember to paste into <code>manage/config.js</code>)"}
+      `;
+      $("disconnectCloudOverrideBtn").classList.toggle("hidden", cfg.isFromFile);
+      $("clearAllLocalBtn").classList.add("hidden");
+    } else {
+      $("settingsSyncDesc").textContent = "Currently running in Local Device Mode (saved in this browser). Connect Supabase anytime for multi-device phone + laptop sync.";
+      $("settingsSupabaseBox").innerHTML = `
+        <strong>Mode:</strong> Local Browser Storage<br>
+        <strong>Records Stored:</strong> ${state.products.length} products · ${state.batches.length} purchases · ${state.sales.length} sales
+      `;
+      $("disconnectCloudOverrideBtn").classList.add("hidden");
+      $("clearAllLocalBtn").classList.remove("hidden");
+    }
+  }
+
+  // =========================================================================
+  // FORMS & MODAL HANDLERS
+  // =========================================================================
+
+  function openAddStockModal(options = {}) {
+    const form = $("stockPurchaseForm");
+    form.reset();
+    $("batchEditId").value = "";
+    $("stockDate").value = todayISO();
+    $("stockLowAlert").value = "5";
+    $("stockMarginHint").textContent = "";
+
+    if (options.productId) {
+      const p = state.products.find((x) => x.id === options.productId);
+      if (p) {
+        $("stockProductName").value = p.name;
+        $("stockCategory").value = p.category;
+        $("stockUnit").value = p.unit;
+        $("stockSellPrice").value = p.default_sell_price || "";
+        $("stockLowAlert").value = p.low_stock_alert || 5;
+      }
+    }
+
+    if (options.farmerId) {
+      const f = state.farmers.find((x) => x.id === options.farmerId);
+      if (f) {
+        $("stockFarmerName").value = f.name;
+        $("stockFarmerContact").value = f.contact || "";
+        $("stockFarmerVillage").value = f.village || "";
+      }
+    }
+
+    if (options.batchId) {
+      const b = state.batches.find((x) => x.id === options.batchId);
+      if (b) {
+        const p = state.products.find((x) => x.id === b.product_id);
+        $("stockModalTitle").textContent = "Edit Farmer Purchase Batch";
+        $("batchEditId").value = b.id;
+        if (p) {
+          $("stockProductName").value = p.name;
+          $("stockCategory").value = p.category;
+          $("stockUnit").value = p.unit;
+          $("stockSellPrice").value = p.default_sell_price || "";
+          $("stockLowAlert").value = p.low_stock_alert || 5;
+        }
+        $("stockQty").value = b.qty_bought;
+        $("stockBuyRate").value = b.buy_price_per_unit;
+        $("stockTotalCost").value = b.total_buy_cost;
+        $("stockFarmerName").value = b.farmer_name;
+        $("stockFarmerContact").value = b.farmer_contact || "";
+        const f = state.farmers.find((x) => x.id === b.farmer_id);
+        $("stockFarmerVillage").value = f ? f.village : "";
+        $("stockDate").value = b.purchase_date || todayISO();
+        $("stockPaymentStatus").value = b.payment_status || "paid";
+        $("stockNotes").value = b.notes || "";
+      }
+    } else {
+      $("stockModalTitle").textContent = "Add Stock & Farmer Purchase";
+    }
+
+    syncStockUnitLabels();
+    updateStockMarginHint();
+    openModal("stockModal");
+  }
+
+  function syncStockUnitLabels() {
+    const u = $("stockUnit").value || "unit";
+    document.querySelectorAll(".stock-unit-text").forEach((el) => {
+      el.textContent = u;
+    });
+  }
+
+  function updateStockMarginHint() {
+    const buy = Number($("stockBuyRate").value) || 0;
+    const sell = Number($("stockSellPrice").value) || 0;
+    const unit = $("stockUnit").value || "unit";
+    const hint = $("stockMarginHint");
+    if (buy > 0 && sell > 0) {
+      const diff = round2(sell - buy);
+      const pct = ((diff / sell) * 100).toFixed(1);
+      hint.textContent = `Expected profit: ${diff >= 0 ? "+" : ""}${formatINR(diff)} per ${unit} (${pct}% margin)`;
+      hint.style.color = diff >= 0 ? "#17723d" : "#b52b27";
+    } else {
+      hint.textContent = "";
+    }
+  }
+
+  async function handleStockPurchaseSubmit(e) {
+    e.preventDefault();
+    const batchEditId = $("batchEditId").value;
+    const prodName = $("stockProductName").value.trim();
+    const category = $("stockCategory").value;
+    const unit = $("stockUnit").value;
+    const qtyBought = Number($("stockQty").value);
+    const buyRate = Number($("stockBuyRate").value);
+    const totalCost = Number($("stockTotalCost").value);
+    const sellPrice = Number($("stockSellPrice").value) || 0;
+    const lowAlert = Number($("stockLowAlert").value) || 0;
+
+    const farmerName = $("stockFarmerName").value.trim();
+    const farmerContact = $("stockFarmerContact").value.trim();
+    const farmerVillage = $("stockFarmerVillage").value.trim();
+    const purchaseDate = $("stockDate").value || todayISO();
+    const paymentStatus = $("stockPaymentStatus").value || "paid";
+    const notes = $("stockNotes").value.trim();
+
+    if (!prodName || !farmerName || qtyBought <= 0) {
+      showToast("Please fill product name, valid quantity, and farmer name.", "error");
+      return;
+    }
+
+    try {
+      // 1. Find or create Product
+      let product = state.products.find(
+        (p) => p.name.toLowerCase() === prodName.toLowerCase() && p.unit === unit
+      );
+      if (!product) {
+        product = await dbInsert("products", {
+          name: prodName,
+          category,
+          unit,
+          default_sell_price: round2(sellPrice),
+          low_stock_alert: lowAlert
+        });
+      } else {
+        const patch = { category, low_stock_alert: lowAlert };
+        if (sellPrice > 0) patch.default_sell_price = round2(sellPrice);
+        product = await dbUpdate("products", product.id, patch);
+      }
+
+      // 2. Find or create Farmer
+      let farmer = state.farmers.find(
+        (f) => f.name.toLowerCase() === farmerName.toLowerCase()
+      );
+      if (!farmer) {
+        farmer = await dbInsert("farmers", {
+          name: farmerName,
+          contact: farmerContact,
+          village: farmerVillage,
+          notes: ""
+        });
+      } else if (farmerContact || farmerVillage) {
+        const patch = {};
+        if (farmerContact && !farmer.contact) patch.contact = farmerContact;
+        if (farmerVillage && !farmer.village) patch.village = farmerVillage;
+        if (Object.keys(patch).length) {
+          farmer = await dbUpdate("farmers", farmer.id, patch);
+        }
+      }
+
+      // 3. Insert or Update Batch
+      if (batchEditId) {
+        const existing = state.batches.find((b) => b.id === batchEditId);
+        const delta = round3(qtyBought - Number(existing.qty_bought));
+        const newRemaining = round3(Math.max(0, Number(existing.qty_remaining) + delta));
+        await dbUpdate("inventory_batches", batchEditId, {
+          product_id: product.id,
+          farmer_id: farmer.id,
+          farmer_name: farmerName,
+          farmer_contact: farmerContact,
+          qty_bought: round3(qtyBought),
+          qty_remaining: newRemaining,
+          buy_price_per_unit: round2(buyRate),
+          total_buy_cost: round2(totalCost),
+          payment_status: paymentStatus,
+          purchase_date: purchaseDate,
+          notes
+        });
+        showToast("Purchase batch updated!", "success");
+      } else {
+        await dbInsert("inventory_batches", {
+          product_id: product.id,
+          farmer_id: farmer.id,
+          farmer_name: farmerName,
+          farmer_contact: farmerContact,
+          qty_bought: round3(qtyBought),
+          qty_remaining: round3(qtyBought),
+          buy_price_per_unit: round2(buyRate),
+          total_buy_cost: round2(totalCost),
+          payment_status: paymentStatus,
+          purchase_date: purchaseDate,
+          notes
+        });
+        showToast(`Added ${formatQty(qtyBought, unit)} of ${prodName} to inventory!`, "success");
+      }
+
+      closeModal("stockModal");
+      await loadAllData();
+    } catch (err) {
+      showToast("Save failed: " + err.message, "error");
+    }
+  }
+
+  // =========================================================================
+  // CSV & JSON EXPORTS
+  // =========================================================================
+
+  function downloadFile(filename, content, mimeType) {
+    const blob = new Blob([content], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  function toCsvCell(val) {
+    const s = String(val == null ? "" : val);
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+
+  function exportInventoryCsv() {
+    const prodMap = new Map(state.products.map((p) => [p.id, p]));
+    const headers = ["Purchase Date", "Product", "Category", "Unit", "Qty Bought", "Qty Remaining", "Buy Price/Unit", "Total Cost", "Farmer Name", "Farmer Contact", "Payment Status", "Notes"];
+    const lines = [headers.map(toCsvCell).join(",")];
+    state.batches.forEach((b) => {
+      const p = prodMap.get(b.product_id) || {};
+      lines.push([
+        b.purchase_date,
+        p.name || "",
+        p.category || "",
+        p.unit || "",
+        b.qty_bought,
+        b.qty_remaining,
+        b.buy_price_per_unit,
+        b.total_buy_cost,
+        b.farmer_name,
+        b.farmer_contact,
+        b.payment_status,
+        b.notes
+      ].map(toCsvCell).join(","));
+    });
+    downloadFile(`gorkha-inventory-${todayISO()}.csv`, lines.join("\n"), "text/csv;charset=utf-8;");
+  }
+
+  function exportSalesCsv() {
+    const itemsBySale = new Map();
+    state.saleItems.forEach((si) => {
+      if (!itemsBySale.has(si.sale_id)) itemsBySale.set(si.sale_id, []);
+      itemsBySale.get(si.sale_id).push(si);
+    });
+    const headers = ["Bill #", "Sale Date", "Customer", "Contact", "Items", "Total Revenue", "Total Buy Cost", "Net Profit", "Payment Mode", "Status"];
+    const lines = [headers.map(toCsvCell).join(",")];
+    state.sales.forEach((s) => {
+      const items = (itemsBySale.get(s.id) || []).map((i) => `${i.product_name} (${i.qty_sold} ${i.unit} @ ${i.sell_price_per_unit})`).join("; ");
+      lines.push([
+        s.bill_number,
+        s.sale_date,
+        s.customer_name,
+        s.customer_contact,
+        items,
+        s.total_revenue,
+        s.total_cost,
+        s.total_profit,
+        s.payment_mode,
+        s.payment_status
+      ].map(toCsvCell).join(","));
+    });
+    downloadFile(`gorkha-sales-profit-${todayISO()}.csv`, lines.join("\n"), "text/csv;charset=utf-8;");
+  }
+
+  function exportProfitCsv() {
+    const filteredSales = state.sales.filter((s) => isDateInPeriod(s.sale_date));
+    const saleIds = new Set(filteredSales.map((s) => s.id));
+    const headers = ["Product", "Unit", "Total Bought", "Sold Qty", "Stock Left", "Sales Revenue", "Buy Cost (COGS)", "Net Profit", "Margin %"];
+    const lines = [headers.map(toCsvCell).join(",")];
+
+    state.products.forEach((p) => {
+      const sum = getProductStockSummary(p);
+      const pSales = state.saleItems.filter((si) => saleIds.has(si.sale_id) && si.product_id === p.id);
+      const sold = pSales.reduce((a, x) => a + (Number(x.qty_sold) || 0), 0);
+      const rev = pSales.reduce((a, x) => a + (Number(x.line_revenue) || 0), 0);
+      const cost = pSales.reduce((a, x) => a + (Number(x.line_cost) || 0), 0);
+      const prof = pSales.reduce((a, x) => a + (Number(x.line_profit) || 0), 0);
+      const margin = rev > 0 ? ((prof / rev) * 100).toFixed(1) : "0.0";
+      lines.push([p.name, p.unit, sum.totalBought, round3(sold), sum.remaining, round2(rev), round2(cost), round2(prof), margin].map(toCsvCell).join(","));
+    });
+
+    downloadFile(`gorkha-profit-report-${todayISO()}.csv`, lines.join("\n"), "text/csv;charset=utf-8;");
+  }
+
+  async function importJsonBackup(file) {
+    try {
+      const text = await file.text();
+      const data = JSON.parse(text);
+      if (!data || !Array.isArray(data.products) || !Array.isArray(data.batches)) {
+        throw new Error("Invalid backup file structure.");
+      }
+
+      if (state.mode === "local") {
+        writeLocalDB({
+          products: data.products || [],
+          farmers: data.farmers || [],
+          batches: data.batches || [],
+          sales: data.sales || [],
+          saleItems: data.saleItems || []
+        });
+      } else {
+        if (!confirm(`Import ${data.products.length} products, ${data.batches.length} batches, and ${(data.sales || []).length} sales into your Supabase Cloud Database?`)) {
+          return;
+        }
+        // Upsert sequentially keeping UUIDs so references remain intact
+        if (data.products.length) await state.supabase.from("products").upsert(data.products);
+        if (data.farmers && data.farmers.length) await state.supabase.from("farmers").upsert(data.farmers);
+        if (data.batches.length) await state.supabase.from("inventory_batches").upsert(data.batches);
+        if (data.sales && data.sales.length) await state.supabase.from("sales").upsert(data.sales);
+        if (data.saleItems && data.saleItems.length) await state.supabase.from("sale_items").upsert(data.saleItems);
+      }
+      await loadAllData();
+      showToast("Backup restored successfully!", "success");
+    } catch (err) {
+      showToast("Import failed: " + err.message, "error");
+    }
+  }
+
+  async function loadSampleSittongData() {
+    if (!confirm("Add realistic Sittong sample farmers, products, and sales to explore the console?")) return;
+    try {
+      const f1 = await dbInsert("farmers", { name: "Pemba Sherpa", contact: "9832045120", village: "Upper Bara Sittong", notes: "Dalle Khorsani & citrus grower" });
+      const f2 = await dbInsert("farmers", { name: "Bishnu Rai", contact: "9733188450", village: "Shelpu Khasmahal", notes: "Darjeeling orthodox tea & spices" });
+      const f3 = await dbInsert("farmers", { name: "Sita Gurung", contact: "9641223901", village: "Latpanchar Road", notes: "Homemade pickles & mustard oil" });
+
+      const p1 = await dbInsert("products", { name: "Dalle Khorsani (Fresh)", category: "Fresh Produce", unit: "kg", default_sell_price: 320, low_stock_alert: 5 });
+      const p2 = await dbInsert("products", { name: "Darjeeling Orthodox Tea", category: "Tea & Brews", unit: "kg", default_sell_price: 950, low_stock_alert: 3 });
+      const p3 = await dbInsert("products", { name: "Artisanal Dalle Achar", category: "Pickles & Achar", unit: "jar", default_sell_price: 280, low_stock_alert: 6 });
+      const p4 = await dbInsert("products", { name: "Cold-Pressed Mustard Oil", category: "Spices & Oils", unit: "L", default_sell_price: 260, low_stock_alert: 5 });
+
+      const today = todayISO();
+      const b1 = await dbInsert("inventory_batches", {
+        product_id: p1.id, farmer_id: f1.id, farmer_name: f1.name, farmer_contact: f1.contact,
+        qty_bought: 25, qty_remaining: 18, buy_price_per_unit: 180, total_buy_cost: 4500,
+        payment_status: "paid", purchase_date: today, notes: "Grade-A bright red cherry chillies"
+      });
+      const b2 = await dbInsert("inventory_batches", {
+        product_id: p2.id, farmer_id: f2.id, farmer_name: f2.name, farmer_contact: f2.contact,
+        qty_bought: 10, qty_remaining: 7.5, buy_price_per_unit: 520, total_buy_cost: 5200,
+        payment_status: "paid", purchase_date: today, notes: "Spring flush whole leaf"
+      });
+      await dbInsert("inventory_batches", {
+        product_id: p3.id, farmer_id: f3.id, farmer_name: f3.name, farmer_contact: f3.contact,
+        qty_bought: 20, qty_remaining: 16, buy_price_per_unit: 145, total_buy_cost: 2900,
+        payment_status: "pending", purchase_date: today, notes: "250g glass jars"
+      });
+      await dbInsert("inventory_batches", {
+        product_id: p4.id, farmer_id: f3.id, farmer_name: f3.name, farmer_contact: f3.contact,
+        qty_bought: 15, qty_remaining: 15, buy_price_per_unit: 175, total_buy_cost: 2625,
+        payment_status: "paid", purchase_date: today, notes: "Pure Kachi Ghani"
+      });
+
+      const s1 = await dbInsert("sales", {
+        bill_number: "GO-SAMPLE01", customer_name: "Ananya Sen", customer_contact: "9830011223",
+        payment_mode: "UPI", payment_status: "paid",
+        total_revenue: 4615, total_cost: 2560, total_profit: 2055,
+        sale_date: today, notes: "Sample order from Kolkata"
+      });
+      await dbInsert("sale_items", {
+        sale_id: s1.id, product_id: p1.id, product_name: p1.name, unit: p1.unit,
+        qty_sold: 7, sell_price_per_unit: 320, line_revenue: 2240, line_cost: 1260, line_profit: 980,
+        batch_allocations: [{ batch_id: b1.id, qty: 7, unit_cost: 180, farmer_name: f1.name }]
+      });
+      await dbInsert("sale_items", {
+        sale_id: s1.id, product_id: p2.id, product_name: p2.name, unit: p2.unit,
+        qty_sold: 2.5, sell_price_per_unit: 950, line_revenue: 2375, line_cost: 1300, line_profit: 1075,
+        batch_allocations: [{ batch_id: b2.id, qty: 2.5, unit_cost: 520, farmer_name: f2.name }]
+      });
+
+      await loadAllData();
+      showToast("Sittong sample inventory & sales loaded!", "success");
+    } catch (err) {
+      showToast("Could not load sample data: " + err.message, "error");
+    }
+  }
+
+  // =========================================================================
+  // NAVIGATION & EVENT BINDING
+  // =========================================================================
+
+  function switchView(viewName) {
+    state.activeView = viewName;
+    document.querySelectorAll(".console-view").forEach((v) => v.classList.remove("active"));
+    const target = $(`view-${viewName}`);
+    if (target) target.classList.add("active");
+
+    document.querySelectorAll(".nav-item").forEach((btn) => {
+      btn.classList.toggle("active", btn.getAttribute("data-view") === viewName);
+    });
+
+    // Close mobile drawer
+    $("sidebar").classList.remove("open");
+    $("sidebarBackdrop").classList.remove("open");
+
+    if (viewName === "sell") {
+      renderSellDropdown();
+    }
+  }
+
+  function bindEvents() {
+    // Password show/hide toggles
+    document.querySelectorAll(".toggle-pass-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const input = $(btn.getAttribute("data-target"));
+        if (!input) return;
+        const isPass = input.type === "password";
+        input.type = isPass ? "text" : "password";
+        btn.textContent = isPass ? "Hide" : "Show";
+      });
+    });
+
+    // Unconfigured Auth Tabs
+    document.querySelectorAll(".auth-tab").forEach((tab) => {
+      tab.addEventListener("click", () => {
+        document.querySelectorAll(".auth-tab").forEach((t) => t.classList.remove("active"));
+        tab.classList.add("active");
+        const mode = tab.getAttribute("data-auth-tab");
+        $("localAuthForm").classList.toggle("hidden", mode !== "local");
+        $("quickCloudSetupForm").classList.toggle("hidden", mode !== "cloud-setup");
+      });
+    });
+
+    // Cloud Login Submit
+    $("cloudLoginForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const errBox = $("cloudLoginError");
+      errBox.classList.add("hidden");
+      const btn = $("cloudLoginBtn");
+      btn.disabled = true;
+      btn.textContent = "Signing in...";
+
+      try {
+        const email = $("loginEmail").value.trim();
+        const password = $("loginPassword").value;
+        const { data, error } = await state.supabase.auth.signInWithPassword({ email, password });
+        if (error) throw new Error(error.message);
+        state.userEmail = data.user.email || email;
+        await enterConsole();
+      } catch (err) {
+        errBox.textContent = err.message;
+        errBox.classList.remove("hidden");
+      } finally {
+        btn.disabled = false;
+        btn.innerHTML = "Sign In to Console <span>→</span>";
+      }
+    });
+
+    // Local Auth Submit
+    $("localAuthForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const errBox = $("localLoginError");
+      errBox.classList.add("hidden");
+      const username = $("localUsername").value.trim() || "Owner";
+      const password = $("localPassword").value;
+      const hash = await hashPassword(password);
+
+      const saved = localStorage.getItem(LOCAL_AUTH_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed.hash !== hash) {
+          errBox.textContent = "Incorrect password/PIN.";
+          errBox.classList.remove("hidden");
+          return;
+        }
+      } else {
+        localStorage.setItem(LOCAL_AUTH_KEY, JSON.stringify({ username, hash }));
+      }
+      sessionStorage.setItem(LOCAL_SESSION_KEY, "1");
+      state.userEmail = username;
+      await enterConsole();
+    });
+
+    // Quick Cloud Setup Submit
+    $("quickCloudSetupForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const url = $("setupSupabaseUrl").value.trim();
+      const key = $("setupSupabaseKey").value.trim();
+      const errBox = $("setupCloudError");
+      errBox.classList.add("hidden");
+      if (!url.startsWith("https://") || key.length < 20) {
+        errBox.textContent = "Please enter a valid Supabase URL (https://...) and Anon Key.";
+        errBox.classList.remove("hidden");
+        return;
+      }
+      localStorage.setItem(CLOUD_OVERRIDE_KEY, JSON.stringify({ SUPABASE_URL: url, SUPABASE_ANON_KEY: key }));
+      showToast("Cloud connection saved! Please sign in with your Supabase Owner account.", "success");
+      await initAuth();
+    });
+
+    $("openSetupFromLoginBtn").addEventListener("click", () => {
+      const cfg = getCloudConfig();
+      if (!cfg.isFromFile && confirm("Switch back to Setup / Local Mode panel?")) {
+        localStorage.removeItem(CLOUD_OVERRIDE_KEY);
+        initAuth();
+      } else {
+        alert("Cloud DB URL: " + cfg.url + "\n\nEdit manage/config.js to change connection settings.");
+      }
+    });
+
+    // Copy Schema Buttons
+    const copySchema = async () => {
+      try {
+        await navigator.clipboard.writeText(SQL_SCHEMA_TEXT);
+        showToast("SQL Schema copied to clipboard!", "success");
+      } catch (_) {
+        showToast("Open Settings -> View SQL Schema to copy manually.", "info");
+      }
+    };
+    $("copySchemaQuickBtn").addEventListener("click", copySchema);
+    $("copySchemaModalBtn").addEventListener("click", copySchema);
+    $("viewSchemaModalBtn").addEventListener("click", () => {
+      $("schemaCodePreview").textContent = SQL_SCHEMA_TEXT;
+      openModal("schemaModal");
+    });
+
+    // Logout
+    $("logoutBtn").addEventListener("click", async () => {
+      if (state.mode === "cloud" && state.supabase) {
+        await state.supabase.auth.signOut();
+      } else {
+        sessionStorage.removeItem(LOCAL_SESSION_KEY);
+      }
+      state.cart = [];
+      showAuthScreen();
+      await initAuth();
+    });
+
+    // Sidebar Navigation
+    document.querySelectorAll(".nav-item").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const view = btn.getAttribute("data-view");
+        window.location.hash = view;
+        switchView(view);
+      });
+    });
+    document.querySelectorAll("[data-jump-view]").forEach((btn) => {
+      btn.addEventListener("click", () => switchView(btn.getAttribute("data-jump-view")));
+    });
+
+    // Mobile Menu
+    $("mobileMenuBtn").addEventListener("click", () => {
+      $("sidebar").classList.add("open");
+      $("sidebarBackdrop").classList.add("open");
+    });
+    $("closeSidebarBtn").addEventListener("click", () => {
+      $("sidebar").classList.remove("open");
+      $("sidebarBackdrop").classList.remove("open");
+    });
+    $("sidebarBackdrop").addEventListener("click", () => {
+      $("sidebar").classList.remove("open");
+      $("sidebarBackdrop").classList.remove("open");
+    });
+
+    // Quick Triggers
+    document.querySelectorAll(".quick-add-stock-btn").forEach((btn) => {
+      btn.addEventListener("click", () => openAddStockModal());
+    });
+    document.querySelectorAll(".quick-sell-trigger").forEach((btn) => {
+      btn.addEventListener("click", () => switchView("sell"));
+    });
+
+    // Modal Close Triggers
+    document.querySelectorAll("[data-close-modal]").forEach((el) => {
+      el.addEventListener("click", () => closeModal(el.getAttribute("data-close-modal")));
+    });
+
+    // Dashboard Period Filter
+    $("dashboardPeriodPills").addEventListener("click", (e) => {
+      const pill = e.target.closest(".pill");
+      if (!pill) return;
+      document.querySelectorAll("#dashboardPeriodPills .pill").forEach((p) => p.classList.remove("active"));
+      pill.classList.add("active");
+      state.dashPeriod = pill.getAttribute("data-period");
+      $("customDateFilter").classList.toggle("hidden", state.dashPeriod !== "custom");
+      if (state.dashPeriod !== "custom") renderDashboard();
+    });
+    $("applyCustomDateBtn").addEventListener("click", () => {
+      state.dashDateFrom = $("dashDateFrom").value;
+      state.dashDateTo = $("dashDateTo").value;
+      renderDashboard();
+    });
+
+    // Inventory Sub-tabs & Filters
+    $("inventorySubTabs").addEventListener("click", (e) => {
+      const tab = e.target.closest(".sub-tab");
+      if (!tab) return;
+      document.querySelectorAll("#inventorySubTabs .sub-tab").forEach((t) => t.classList.remove("active"));
+      tab.classList.add("active");
+      state.invSubTab = tab.getAttribute("data-inv-tab");
+      renderInventory();
+    });
+    $("invSearchInput").addEventListener("input", renderInventory);
+    $("invCategoryFilter").addEventListener("change", renderInventory);
+    $("invStatusFilter").addEventListener("change", renderInventory);
+
+    // Stock Purchase Modal Smart Inputs
+    $("stockUnit").addEventListener("change", () => {
+      syncStockUnitLabels();
+      updateStockMarginHint();
+    });
+    $("stockProductName").addEventListener("change", () => {
+      const val = $("stockProductName").value.trim().toLowerCase();
+      const match = state.products.find((p) => p.name.toLowerCase() === val);
+      if (match) {
+        $("stockCategory").value = match.category;
+        $("stockUnit").value = match.unit;
+        if (match.default_sell_price) $("stockSellPrice").value = match.default_sell_price;
+        $("stockLowAlert").value = match.low_stock_alert || 5;
+        syncStockUnitLabels();
+        updateStockMarginHint();
+      }
+    });
+    $("stockFarmerName").addEventListener("change", () => {
+      const val = $("stockFarmerName").value.trim().toLowerCase();
+      const match = state.farmers.find((f) => f.name.toLowerCase() === val);
+      if (match) {
+        if (match.contact && !$("stockFarmerContact").value) $("stockFarmerContact").value = match.contact;
+        if (match.village && !$("stockFarmerVillage").value) $("stockFarmerVillage").value = match.village;
+      }
+    });
+    const syncTotalFromRate = () => {
+      const q = Number($("stockQty").value) || 0;
+      const r = Number($("stockBuyRate").value) || 0;
+      if (q > 0 && r >= 0) $("stockTotalCost").value = round2(q * r);
+      updateStockMarginHint();
+    };
+    $("stockQty").addEventListener("input", syncTotalFromRate);
+    $("stockBuyRate").addEventListener("input", syncTotalFromRate);
+    $("stockTotalCost").addEventListener("input", () => {
+      const q = Number($("stockQty").value) || 0;
+      const tot = Number($("stockTotalCost").value) || 0;
+      if (q > 0) $("stockBuyRate").value = round2(tot / q);
+      updateStockMarginHint();
+    });
+    $("stockSellPrice").addEventListener("input", updateStockMarginHint);
+    $("stockPurchaseForm").addEventListener("submit", handleStockPurchaseSubmit);
+
+    // Product Edit Form
+    $("productEditForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        await dbUpdate("products", $("editProdId").value, {
+          name: $("editProdName").value.trim(),
+          category: $("editProdCategory").value,
+          unit: $("editProdUnit").value,
+          default_sell_price: round2(Number($("editProdSellPrice").value) || 0),
+          low_stock_alert: Number($("editProdLowAlert").value) || 0
+        });
+        closeModal("productEditModal");
+        await loadAllData();
+        showToast("Product details updated!", "success");
+      } catch (err) {
+        showToast("Update failed: " + err.message, "error");
+      }
+    });
+
+    // Sell / POS Form
+    $("sellProductSelect").addEventListener("change", onSellProductChanged);
+    $("sellQty").addEventListener("input", () => updateSellLinePreview("unitPrice"));
+    $("sellUnitPrice").addEventListener("input", () => updateSellLinePreview("unitPrice"));
+    $("sellLineTotal").addEventListener("input", () => updateSellLinePreview("lineTotal"));
+    $("sellMaxBtn").addEventListener("click", () => {
+      const prodId = $("sellProductSelect").value;
+      const p = state.products.find((x) => x.id === prodId);
+      if (!p) return;
+      const sum = getProductStockSummary(p);
+      const avail = round3(sum.remaining - getCartQtyForProduct(p.id));
+      $("sellQty").value = avail;
+      updateSellLinePreview("unitPrice");
+    });
+
+    $("addToBillForm").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const line = buildValidatedSellLine();
+      if (!line) return;
+      state.cart.push(line);
+      $("sellQty").value = "";
+      $("sellLineTotal").value = "";
+      renderSellDropdown();
+      renderBillCart();
+      showToast(`Added ${line.productName} to bill.`, "success");
+    });
+
+    $("quickOneClickSaleBtn").addEventListener("click", async () => {
+      if (!$("sellProductSelect").value && state.cart.length > 0) {
+        await finalizeBillSale();
+        return;
+      }
+      const line = buildValidatedSellLine();
+      if (!line) return;
+      state.cart.push(line);
+      $("sellQty").value = "";
+      $("sellLineTotal").value = "";
+      renderBillCart();
+      await finalizeBillSale();
+    });
+
+    $("billCartList").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-remove-cart]");
+      if (!btn) return;
+      const idx = Number(btn.getAttribute("data-remove-cart"));
+      state.cart.splice(idx, 1);
+      renderSellDropdown();
+      renderBillCart();
+    });
+
+    $("clearCartBtn").addEventListener("click", () => {
+      state.cart = [];
+      renderSellDropdown();
+      renderBillCart();
+    });
+
+    $("completeBillBtn").addEventListener("click", finalizeBillSale);
+
+    // Sales History Filters
+    $("salesSearchInput").addEventListener("input", renderSalesHistory);
+    $("salesStatusFilter").addEventListener("change", renderSalesHistory);
+
+    // Print Receipt
+    $("printReceiptBtn").addEventListener("click", () => window.print());
+
+    // Farmers Directory
+    $("farmersSearchInput").addEventListener("input", renderFarmersDirectory);
+    $("farmersDuesFilter").addEventListener("change", renderFarmersDirectory);
+    $("addFarmerBtn").addEventListener("click", () => {
+      $("farmerForm").reset();
+      $("editFarmerId").value = "";
+      $("farmerModalTitle").textContent = "Add Farmer / Producer";
+      openModal("farmerModal");
+    });
+    $("farmerForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const id = $("editFarmerId").value;
+      const payload = {
+        name: $("farmerNameInput").value.trim(),
+        contact: $("farmerContactInput").value.trim(),
+        village: $("farmerVillageInput").value.trim(),
+        notes: $("farmerNotesInput").value.trim()
+      };
+      try {
+        if (id) {
+          await dbUpdate("farmers", id, payload);
+          showToast("Farmer updated!", "success");
+        } else {
+          await dbInsert("farmers", payload);
+          showToast("Farmer added!", "success");
+        }
+        closeModal("farmerModal");
+        await loadAllData();
+      } catch (err) {
+        showToast("Error saving farmer: " + err.message, "error");
+      }
+    });
+
+    // Delegated Table & Alert Action Clicks
+    document.body.addEventListener("click", async (e) => {
+      const restockBtn = e.target.closest("[data-restock-prod]");
+      if (restockBtn) {
+        openAddStockModal({ productId: restockBtn.getAttribute("data-restock-prod") });
+        return;
+      }
+
+      const sellBtn = e.target.closest("[data-sell-prod]");
+      if (sellBtn) {
+        const pid = sellBtn.getAttribute("data-sell-prod");
+        switchView("sell");
+        $("sellProductSelect").value = pid;
+        onSellProductChanged();
+        return;
+      }
+
+      const editProdBtn = e.target.closest("[data-edit-prod]");
+      if (editProdBtn) {
+        const p = state.products.find((x) => x.id === editProdBtn.getAttribute("data-edit-prod"));
+        if (!p) return;
+        $("editProdId").value = p.id;
+        $("editProdName").value = p.name;
+        $("editProdCategory").value = p.category;
+        $("editProdUnit").value = p.unit;
+        $("editProdSellPrice").value = p.default_sell_price;
+        $("editProdLowAlert").value = p.low_stock_alert;
+        openModal("productEditModal");
+        return;
+      }
+
+      const editBatchBtn = e.target.closest("[data-edit-batch]");
+      if (editBatchBtn) {
+        openAddStockModal({ batchId: editBatchBtn.getAttribute("data-edit-batch") });
+        return;
+      }
+
+      const delBatchBtn = e.target.closest("[data-delete-batch]");
+      if (delBatchBtn) {
+        const bid = delBatchBtn.getAttribute("data-delete-batch");
+        if (!confirm("Delete this purchase batch? Note: existing sales profit history stays intact.")) return;
+        try {
+          await dbDelete("inventory_batches", bid);
+          await loadAllData();
+          showToast("Purchase batch deleted.", "success");
+        } catch (err) {
+          showToast("Delete failed: " + err.message, "error");
+        }
+        return;
+      }
+
+      const toggleBatchPay = e.target.closest("[data-toggle-batch-pay], [data-mark-batch-paid]");
+      if (toggleBatchPay) {
+        const bid = toggleBatchPay.getAttribute("data-toggle-batch-pay") || toggleBatchPay.getAttribute("data-mark-batch-paid");
+        const batch = state.batches.find((b) => b.id === bid);
+        if (!batch) return;
+        const nextStatus = toggleBatchPay.hasAttribute("data-mark-batch-paid")
+          ? "paid"
+          : (batch.payment_status === "paid" ? "pending" : "paid");
+        await dbUpdate("inventory_batches", bid, { payment_status: nextStatus });
+        await loadAllData();
+        showToast(`Farmer payment marked as ${nextStatus.toUpperCase()}.`, "success");
+        return;
+      }
+
+      const toggleSalePay = e.target.closest("[data-toggle-sale-pay], [data-mark-sale-paid]");
+      if (toggleSalePay) {
+        const sid = toggleSalePay.getAttribute("data-toggle-sale-pay") || toggleSalePay.getAttribute("data-mark-sale-paid");
+        const sale = state.sales.find((s) => s.id === sid);
+        if (!sale) return;
+        const nextStatus = toggleSalePay.hasAttribute("data-mark-sale-paid")
+          ? "paid"
+          : (sale.payment_status === "paid" ? "pending" : "paid");
+        const patch = { payment_status: nextStatus };
+        if (nextStatus === "paid" && sale.payment_mode === "Pending") patch.payment_mode = "UPI";
+        await dbUpdate("sales", sid, patch);
+        await loadAllData();
+        showToast(`Bill ${sale.bill_number} marked as ${nextStatus.toUpperCase()}.`, "success");
+        return;
+      }
+
+      const receiptBtn = e.target.closest("[data-view-receipt]");
+      if (receiptBtn) {
+        openReceiptModal(receiptBtn.getAttribute("data-view-receipt"));
+        return;
+      }
+
+      const voidBtn = e.target.closest("[data-void-sale]");
+      if (voidBtn) {
+        await voidSale(voidBtn.getAttribute("data-void-sale"));
+        return;
+      }
+
+      const buyFarmerBtn = e.target.closest("[data-buy-farmer]");
+      if (buyFarmerBtn) {
+        openAddStockModal({ farmerId: buyFarmerBtn.getAttribute("data-buy-farmer") });
+        return;
+      }
+
+      const editFarmerBtn = e.target.closest("[data-edit-farmer]");
+      if (editFarmerBtn) {
+        const f = state.farmers.find((x) => x.id === editFarmerBtn.getAttribute("data-edit-farmer"));
+        if (!f) return;
+        $("editFarmerId").value = f.id;
+        $("farmerNameInput").value = f.name;
+        $("farmerContactInput").value = f.contact || "";
+        $("farmerVillageInput").value = f.village || "";
+        $("farmerNotesInput").value = f.notes || "";
+        $("farmerModalTitle").textContent = "Edit Farmer Profile";
+        openModal("farmerModal");
+      }
+    });
+
+    // Exports & Settings
+    $("exportInventoryCsvBtn").addEventListener("click", exportInventoryCsv);
+    $("exportSalesCsvBtn").addEventListener("click", exportSalesCsv);
+    $("exportProfitCsvBtn").addEventListener("click", exportProfitCsv);
+
+    $("exportJsonBtn").addEventListener("click", () => {
+      const payload = {
+        exportedAt: new Date().toISOString(),
+        products: state.products,
+        farmers: state.farmers,
+        batches: state.batches,
+        sales: state.sales,
+        saleItems: state.saleItems
+      };
+      downloadFile(`gorkha-origins-backup-${todayISO()}.json`, JSON.stringify(payload, null, 2), "application/json");
+      showToast("Full backup JSON downloaded.", "success");
+    });
+
+    $("importJsonInput").addEventListener("change", async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      await importJsonBackup(file);
+      e.target.value = "";
+    });
+
+    $("loadSampleDataBtn").addEventListener("click", loadSampleSittongData);
+
+    $("clearAllLocalBtn").addEventListener("click", async () => {
+      if (!confirm("Delete ALL local inventory, farmer, and sales records from this browser?")) return;
+      writeLocalDB({ products: [], farmers: [], batches: [], sales: [], saleItems: [] });
+      state.cart = [];
+      await loadAllData();
+      showToast("Local data cleared.", "info");
+    });
+
+    $("disconnectCloudOverrideBtn").addEventListener("click", async () => {
+      if (!confirm("Clear browser Supabase override and return to setup screen?")) return;
+      localStorage.removeItem(CLOUD_OVERRIDE_KEY);
+      if (state.supabase) await state.supabase.auth.signOut();
+      showAuthScreen();
+      await initAuth();
+    });
+  }
+
+  // Initialize
+  document.addEventListener("DOMContentLoaded", async () => {
+    bindEvents();
+    await initAuth();
+  });
+})();

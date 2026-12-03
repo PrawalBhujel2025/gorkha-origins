@@ -1,9 +1,20 @@
 GORKHA ORIGINS — STATIC WEBSITE DEMO
 
-Files:
-- index.html: Main one-page website
+FILES:
+- index.html: Main one-page public website
 - style.css: Responsive design and styling
-- script.js: Mobile navigation and current year
+- script.js: Mobile navigation, hero slideshow, lightbox modal, UPI copy
+- manage/: Owner Management Console (accessible at /manage/)
+  - manage/index.html: Login & Management Console (Inventory, Farmer Purchases, Sales, Profit Analytics)
+  - manage/config.js: Paste your Supabase Project URL & Anon Key here for multi-device Cloud Sync
+  - manage/supabase-schema.sql: PostgreSQL schema & Row-Level Security script for Supabase
+
+MANAGEMENT CONSOLE (/manage) SETUP FOR MULTI-DEVICE CLOUD SYNC:
+1. Create a free project at https://supabase.com
+2. Open SQL Editor in Supabase and run the full script from manage/supabase-schema.sql
+3. In Supabase -> Authentication -> Users, add your Owner Email & Password
+   (In Authentication -> Sign In / Providers -> Email, turn OFF "Allow new users to sign up" so only you can log in)
+4. Paste your Supabase Project URL and Anon Key into manage/config.js and push to GitHub.
 
 PREVIEW LOCALLY:
 1. Extract the ZIP file.

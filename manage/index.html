@@ -1,0 +1,965 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Manage Console — Gorkha Origins</title>
+  <link rel="icon" type="image/png" href="../images/favicon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=Playfair+Display:ital,wght@0,500;0,600;0,700;1,500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="manage.css">
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="config.js"></script>
+</head>
+<body>
+
+  <!-- Toast Notification Container -->
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <!-- ====================================================================== -->
+  <!-- AUTH / LOGIN & SETUP SCREEN                                            -->
+  <!-- ====================================================================== -->
+  <div id="authScreen" class="auth-screen">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <img src="../images/logo.png" alt="Gorkha Origins Crest" class="auth-logo">
+        <div>
+          <span class="auth-eyebrow">OWNER CONSOLE</span>
+          <h1>GORKHA <b>ORIGINS</b></h1>
+          <p class="auth-sub">Inventory · Farmer Purchases · Sales &amp; Profit</p>
+        </div>
+      </div>
+
+      <!-- Mode Indicator Banner -->
+      <div id="authModeBanner" class="auth-mode-banner"></div>
+
+      <!-- Cloud (Supabase) Login Form -->
+      <form id="cloudLoginForm" class="auth-form hidden">
+        <div class="form-group">
+          <label for="loginEmail">Owner Email</label>
+          <input type="email" id="loginEmail" required autocomplete="email" placeholder="owner@gorkhaorigins.com">
+        </div>
+        <div class="form-group">
+          <label for="loginPassword">Password</label>
+          <div class="password-wrap">
+            <input type="password" id="loginPassword" required autocomplete="current-password" placeholder="Enter your password">
+            <button type="button" class="toggle-pass-btn" data-target="loginPassword" aria-label="Show password">Show</button>
+          </div>
+        </div>
+        <div id="cloudLoginError" class="form-error hidden"></div>
+        <button type="submit" id="cloudLoginBtn" class="btn btn-primary btn-block">Sign In to Console <span>→</span></button>
+        <div class="auth-footer-links">
+          <a href="../index.html">← Back to Website</a>
+          <button type="button" id="openSetupFromLoginBtn" class="link-btn">Cloud Connection Info</button>
+        </div>
+      </form>
+
+      <!-- Local Mode Setup / Login Form (Shown only when Cloud DB is not yet configured) -->
+      <div id="unconfiguredPanel" class="unconfigured-panel hidden">
+        <div class="auth-tabs">
+          <button type="button" class="auth-tab active" data-auth-tab="local">Quick Local Console</button>
+          <button type="button" class="auth-tab" data-auth-tab="cloud-setup">Connect Cloud DB (Phone + PC Sync)</button>
+        </div>
+
+        <!-- Tab 1: Local Mode Login / Set PIN -->
+        <form id="localAuthForm" class="auth-form">
+          <p id="localAuthHint" class="auth-hint"></p>
+          <div class="form-group">
+            <label for="localUsername">Owner Name / Username</label>
+            <input type="text" id="localUsername" required placeholder="e.g. Prawal" value="Gorkha Admin">
+          </div>
+          <div class="form-group">
+            <label for="localPassword" id="localPasswordLabel">Password / PIN</label>
+            <div class="password-wrap">
+              <input type="password" id="localPassword" required minlength="4" placeholder="Enter at least 4 characters">
+              <button type="button" class="toggle-pass-btn" data-target="localPassword" aria-label="Show password">Show</button>
+            </div>
+          </div>
+          <div id="localLoginError" class="form-error hidden"></div>
+          <button type="submit" id="localAuthBtn" class="btn btn-primary btn-block">Enter Management Console <span>→</span></button>
+          <p class="auth-note">Local Mode saves data in this browser with JSON export/import backup. Switch to Cloud DB anytime for live multi-device sync.</p>
+        </form>
+
+        <!-- Tab 2: Quick Connect Cloud DB (Supabase) -->
+        <form id="quickCloudSetupForm" class="auth-form hidden">
+          <div class="setup-steps">
+            <p><strong>Sync live across phone &amp; laptop with free Supabase:</strong></p>
+            <ol>
+              <li>Create a free project at <strong>supabase.com</strong>.</li>
+              <li>Open <strong>SQL Editor</strong> and run the schema (<button type="button" id="copySchemaQuickBtn" class="link-btn">Copy SQL Schema</button>).</li>
+              <li>In <strong>Authentication → Users</strong>, add your Owner email &amp; password (and turn OFF public signups).</li>
+              <li>Paste your <strong>Project URL</strong> &amp; <strong>Anon Public Key</strong> below (and in <code>manage/config.js</code> for permanent multi-device access):</li>
+            </ol>
+          </div>
+          <div class="form-group">
+            <label for="setupSupabaseUrl">Supabase Project URL</label>
+            <input type="url" id="setupSupabaseUrl" required placeholder="https://xxxxxxxxxxxx.supabase.co">
+          </div>
+          <div class="form-group">
+            <label for="setupSupabaseKey">Supabase Anon Key</label>
+            <input type="text" id="setupSupabaseKey" required placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...">
+          </div>
+          <div id="setupCloudError" class="form-error hidden"></div>
+          <button type="submit" class="btn btn-primary btn-block">Save &amp; Switch to Cloud Login <span>→</span></button>
+        </form>
+
+        <div class="auth-footer-links">
+          <a href="../index.html">← Back to Main Website</a>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ====================================================================== -->
+  <!-- MAIN MANAGEMENT CONSOLE APP                                            -->
+  <!-- ====================================================================== -->
+  <div id="appShell" class="app-shell hidden">
+    <!-- Mobile Header -->
+    <header class="mobile-header">
+      <button type="button" id="mobileMenuBtn" class="icon-btn" aria-label="Open menu">☰</button>
+      <div class="mobile-brand">
+        <img src="../images/logo.png" alt="Logo">
+        <span>GORKHA ORIGINS</span>
+      </div>
+      <button type="button" class="btn btn-gold btn-sm quick-sell-trigger">+ Sell</button>
+    </header>
+
+    <!-- Sidebar Backdrop -->
+    <div id="sidebarBackdrop" class="sidebar-backdrop"></div>
+
+    <!-- Sidebar Navigation -->
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-top">
+        <div class="sidebar-brand">
+          <img src="../images/logo.png" alt="Gorkha Origins Logo" class="sidebar-logo">
+          <div>
+            <span class="sidebar-tag">MANAGE CONSOLE</span>
+            <h2>GORKHA <b>ORIGINS</b></h2>
+          </div>
+        </div>
+        <button type="button" id="closeSidebarBtn" class="icon-btn mobile-only" aria-label="Close menu">×</button>
+      </div>
+
+      <div class="sidebar-status">
+        <span id="syncBadge" class="sync-badge">● Connected</span>
+        <span id="userEmailLabel" class="user-email">Owner</span>
+      </div>
+
+      <nav class="sidebar-nav" aria-label="Console Navigation">
+        <button type="button" class="nav-item active" data-view="dashboard">
+          <span class="nav-icon">📊</span>
+          <span>Dashboard &amp; Profit</span>
+        </button>
+        <button type="button" class="nav-item" data-view="inventory">
+          <span class="nav-icon">📦</span>
+          <span>Inventory &amp; Purchases</span>
+        </button>
+        <button type="button" class="nav-item" data-view="sell">
+          <span class="nav-icon">🧾</span>
+          <span>Sell &amp; Billing</span>
+        </button>
+        <button type="button" class="nav-item" data-view="sales">
+          <span class="nav-icon">💰</span>
+          <span>Sales History</span>
+        </button>
+        <button type="button" class="nav-item" data-view="farmers">
+          <span class="nav-icon">🌾</span>
+          <span>Farmers Directory</span>
+        </button>
+        <button type="button" class="nav-item" data-view="settings">
+          <span class="nav-icon">⚙️</span>
+          <span>Settings &amp; Backup</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <a href="../index.html" class="sidebar-link" target="_blank">View Public Site ↗</a>
+        <button type="button" id="logoutBtn" class="btn btn-outline-light btn-block btn-sm">Sign Out</button>
+      </div>
+    </aside>
+
+    <!-- Main Content Area -->
+    <main class="main-content">
+
+      <!-- ================================================================ -->
+      <!-- VIEW 1: DASHBOARD & PROFIT REPORT                                -->
+      <!-- ================================================================ -->
+      <section id="view-dashboard" class="console-view active">
+        <div class="page-header">
+          <div>
+            <span class="page-eyebrow">OVERVIEW &amp; ANALYTICS</span>
+            <h1>Profit &amp; Business Dashboard</h1>
+          </div>
+          <div class="page-actions">
+            <div class="period-pills" id="dashboardPeriodPills">
+              <button type="button" class="pill active" data-period="all">All Time</button>
+              <button type="button" class="pill" data-period="month">This Month</button>
+              <button type="button" class="pill" data-period="week">7 Days</button>
+              <button type="button" class="pill" data-period="today">Today</button>
+              <button type="button" class="pill" data-period="custom">Custom</button>
+            </div>
+            <button type="button" class="btn btn-primary quick-add-stock-btn">+ Buy from Farmer</button>
+            <button type="button" class="btn btn-gold quick-sell-trigger">+ New Sale</button>
+          </div>
+        </div>
+
+        <div id="customDateFilter" class="custom-date-bar hidden">
+          <label>From <input type="date" id="dashDateFrom"></label>
+          <label>To <input type="date" id="dashDateTo"></label>
+          <button type="button" id="applyCustomDateBtn" class="btn btn-sm btn-primary">Apply</button>
+        </div>
+
+        <!-- KPI Summary Cards -->
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-head">
+              <span>Total Sales Revenue</span>
+              <span class="kpi-icon">💵</span>
+            </div>
+            <div class="kpi-value tabular" id="kpiRevenue">₹0.00</div>
+            <div class="kpi-sub" id="kpiSalesCount">0 completed bills</div>
+          </div>
+
+          <div class="kpi-card">
+            <div class="kpi-head">
+              <span>Cost of Goods Sold (COGS)</span>
+              <span class="kpi-icon">📥</span>
+            </div>
+            <div class="kpi-value tabular" id="kpiCogs">₹0.00</div>
+            <div class="kpi-sub" id="kpiPurchasedTotal">Total bought from farmers: ₹0.00</div>
+          </div>
+
+          <div class="kpi-card kpi-highlight">
+            <div class="kpi-head">
+              <span>Net Profit Made</span>
+              <span class="kpi-icon">📈</span>
+            </div>
+            <div class="kpi-value tabular" id="kpiProfit">₹0.00</div>
+            <div class="kpi-sub" id="kpiMargin">0.0% profit margin</div>
+          </div>
+
+          <div class="kpi-card">
+            <div class="kpi-head">
+              <span>Stock Value (At Buy Cost)</span>
+              <span class="kpi-icon">📦</span>
+            </div>
+            <div class="kpi-value tabular" id="kpiStockValue">₹0.00</div>
+            <div class="kpi-sub" id="kpiFarmerDues">Farmer dues pending: ₹0.00</div>
+          </div>
+        </div>
+
+        <!-- Charts & Alerts Row -->
+        <div class="dashboard-grid">
+          <div class="panel chart-panel">
+            <div class="panel-header">
+              <div>
+                <h3>Revenue vs Cost &amp; Net Profit</h3>
+                <p class="panel-sub">Recent sales performance breakdown</p>
+              </div>
+              <div class="chart-legend">
+                <span><i class="dot dot-rev"></i> Revenue</span>
+                <span><i class="dot dot-cost"></i> Cost</span>
+                <span><i class="dot dot-profit"></i> Profit</span>
+              </div>
+            </div>
+            <div id="profitChartContainer" class="profit-chart"></div>
+          </div>
+
+          <div class="panel alerts-panel">
+            <div class="panel-header">
+              <div>
+                <h3>Attention Needed</h3>
+                <p class="panel-sub">Low stock &amp; pending payments</p>
+              </div>
+            </div>
+            <div id="alertsList" class="alerts-list"></div>
+          </div>
+        </div>
+
+        <!-- Product-Wise Profit Breakdown -->
+        <div class="panel">
+          <div class="panel-header">
+            <div>
+              <h3>Profit Breakdown by Product</h3>
+              <p class="panel-sub">Exact buying cost, revenue, remaining stock and net profit per item</p>
+            </div>
+            <button type="button" id="exportProfitCsvBtn" class="btn btn-sm btn-outline">Export CSV</button>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Product</th>
+                  <th class="num">Bought Qty</th>
+                  <th class="num">Sold Qty</th>
+                  <th class="num">Stock Left</th>
+                  <th class="num">Sales Revenue</th>
+                  <th class="num">Buy Cost (COGS)</th>
+                  <th class="num">Net Profit</th>
+                  <th class="num">Margin</th>
+                </tr>
+              </thead>
+              <tbody id="productProfitTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- VIEW 2: INVENTORY & FARMER PURCHASES                             -->
+      <!-- ================================================================ -->
+      <section id="view-inventory" class="console-view">
+        <div class="page-header">
+          <div>
+            <span class="page-eyebrow">STOCK &amp; SOURCING</span>
+            <h1>Inventory &amp; Farmer Purchases</h1>
+          </div>
+          <div class="page-actions">
+            <button type="button" id="exportInventoryCsvBtn" class="btn btn-outline">Export CSV</button>
+            <button type="button" class="btn btn-primary quick-add-stock-btn">+ Add Stock / Farmer Purchase</button>
+          </div>
+        </div>
+
+        <div class="toolbar">
+          <div class="sub-tabs" id="inventorySubTabs">
+            <button type="button" class="sub-tab active" data-inv-tab="summary">Product Stock Summary</button>
+            <button type="button" class="sub-tab" data-inv-tab="batches">Farmer Purchase Batches</button>
+          </div>
+
+          <div class="filter-controls">
+            <input type="search" id="invSearchInput" class="search-input" placeholder="Search product or farmer...">
+            <select id="invCategoryFilter" class="filter-select">
+              <option value="all">All Categories</option>
+              <option value="Fresh Produce">Fresh Produce</option>
+              <option value="Pickles & Achar">Pickles &amp; Achar</option>
+              <option value="Tea & Brews">Tea &amp; Brews</option>
+              <option value="Spices & Oils">Spices &amp; Oils</option>
+              <option value="Wild Harvest">Wild Harvest</option>
+              <option value="Dairy & Honey">Dairy &amp; Honey</option>
+              <option value="Crafts & Goods">Crafts &amp; Goods</option>
+              <option value="Other">Other</option>
+            </select>
+            <select id="invStatusFilter" class="filter-select">
+              <option value="all">All Status</option>
+              <option value="in_stock">In Stock</option>
+              <option value="low_stock">Low Stock</option>
+              <option value="out_of_stock">Out of Stock</option>
+              <option value="due">Farmer Payment Pending</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- Product Summary View -->
+        <div id="invSummaryPanel" class="panel">
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Product &amp; Category</th>
+                  <th class="num">Available Stock</th>
+                  <th class="num">Avg Buy Price</th>
+                  <th class="num">Default Sell Price</th>
+                  <th class="num">Stock Cost Value</th>
+                  <th>Supplied By (Farmers)</th>
+                  <th>Status</th>
+                  <th class="actions-col">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="invSummaryBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Farmer Purchase Batches Ledger View -->
+        <div id="invBatchesPanel" class="panel hidden">
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Product</th>
+                  <th>Farmer &amp; Contact</th>
+                  <th class="num">Bought Qty</th>
+                  <th class="num">Remaining</th>
+                  <th class="num">Buy Rate</th>
+                  <th class="num">Total Paid</th>
+                  <th>Payment</th>
+                  <th class="actions-col">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="invBatchesBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- VIEW 3: SELL PRODUCTS & BILLING                                  -->
+      <!-- ================================================================ -->
+      <section id="view-sell" class="console-view">
+        <div class="page-header">
+          <div>
+            <span class="page-eyebrow">POINT OF SALE</span>
+            <h1>Sell from Inventory</h1>
+          </div>
+          <div class="page-actions">
+            <button type="button" class="btn btn-outline" data-jump-view="sales">View Sales History →</button>
+          </div>
+        </div>
+
+        <div class="sell-layout">
+          <!-- Left: Select Product & Add to Bill -->
+          <div class="panel sell-entry-panel">
+            <div class="panel-header">
+              <div>
+                <h3>1. Choose Product to Sell</h3>
+                <p class="panel-sub">Stock is automatically deducted (oldest batch first) with exact profit calculation</p>
+              </div>
+            </div>
+
+            <form id="addToBillForm" class="stack-form">
+              <div class="form-group">
+                <label for="sellProductSelect">Product in Stock *</label>
+                <select id="sellProductSelect" required>
+                  <option value="">-- Select product --</option>
+                </select>
+                <div id="sellStockInfo" class="field-hint"></div>
+              </div>
+
+              <div class="form-row-2">
+                <div class="form-group">
+                  <label for="sellQty">Quantity to Sell (<span id="sellUnitLabel">unit</span>) *</label>
+                  <div class="input-with-btn">
+                    <input type="number" id="sellQty" step="any" min="0.001" required placeholder="e.g. 2">
+                    <button type="button" id="sellMaxBtn" class="inline-chip-btn" title="Use all remaining stock">Max</button>
+                  </div>
+                </div>
+
+                <div class="form-group">
+                  <label for="sellUnitPrice">Selling Price per <span id="sellUnitLabelPrice">unit</span> (₹) *</label>
+                  <input type="number" id="sellUnitPrice" step="0.01" min="0" required placeholder="e.g. 320">
+                </div>
+              </div>
+
+              <div class="form-group">
+                <label for="sellLineTotal">Or Enter Total Selling Amount for This Item (₹)</label>
+                <input type="number" id="sellLineTotal" step="0.01" min="0" placeholder="Auto-calculates from qty × price">
+              </div>
+
+              <!-- Live Profit Preview for This Line -->
+              <div id="liveLinePreview" class="profit-preview-box hidden">
+                <div class="preview-row">
+                  <span>Selling Amount:</span>
+                  <strong class="tabular" id="prevLineRevenue">₹0.00</strong>
+                </div>
+                <div class="preview-row">
+                  <span>Farmer Buy Cost (FIFO):</span>
+                  <strong class="tabular" id="prevLineCost">₹0.00</strong>
+                </div>
+                <div class="preview-row preview-profit-row">
+                  <span>Profit on This Item:</span>
+                  <strong class="tabular" id="prevLineProfit">₹0.00</strong>
+                </div>
+              </div>
+
+              <div class="sell-form-actions">
+                <button type="submit" class="btn btn-primary">+ Add Item to Bill</button>
+                <button type="button" id="quickOneClickSaleBtn" class="btn btn-gold">Instant Complete Sale ✓</button>
+              </div>
+            </form>
+          </div>
+
+          <!-- Right: Current Bill / Checkout -->
+          <div class="panel sell-bill-panel">
+            <div class="panel-header">
+              <div>
+                <h3>2. Current Bill &amp; Checkout</h3>
+                <p class="panel-sub" id="billNumberPreview">Bill #: Auto-generated</p>
+              </div>
+              <button type="button" id="clearCartBtn" class="btn btn-sm btn-outline hidden">Clear Bill</button>
+            </div>
+
+            <!-- Cart Items -->
+            <div id="billCartList" class="bill-cart-list">
+              <div class="empty-cart">No items added yet. Select a product on the left to start a sale.</div>
+            </div>
+
+            <!-- Customer & Payment Metadata -->
+            <div class="bill-meta-form">
+              <div class="form-row-2">
+                <div class="form-group">
+                  <label for="saleCustomerName">Customer Name</label>
+                  <input type="text" id="saleCustomerName" placeholder="Walk-in Customer">
+                </div>
+                <div class="form-group">
+                  <label for="saleCustomerPhone">Customer Contact</label>
+                  <input type="tel" id="saleCustomerPhone" placeholder="Phone (optional)">
+                </div>
+              </div>
+
+              <div class="form-row-3">
+                <div class="form-group">
+                  <label for="saleDate">Sale Date</label>
+                  <input type="date" id="saleDate" required>
+                </div>
+                <div class="form-group">
+                  <label for="salePaymentMode">Payment Mode</label>
+                  <select id="salePaymentMode">
+                    <option value="UPI">UPI / GPay</option>
+                    <option value="Cash">Cash</option>
+                    <option value="Bank Transfer">Bank Transfer</option>
+                    <option value="Pending">Pending / Credit</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="saleNotes">Notes</label>
+                  <input type="text" id="saleNotes" placeholder="Order note">
+                </div>
+              </div>
+            </div>
+
+            <!-- Totals Box -->
+            <div class="bill-totals-box">
+              <div class="bill-total-line">
+                <span>Total Sale Amount</span>
+                <strong class="tabular" id="billTotalRevenue">₹0.00</strong>
+              </div>
+              <div class="bill-total-line">
+                <span>Total Cost of Stock</span>
+                <strong class="tabular" id="billTotalCost">₹0.00</strong>
+              </div>
+              <div class="bill-total-line grand-profit">
+                <span>Total Net Profit</span>
+                <strong class="tabular" id="billTotalProfit">₹0.00 (0%)</strong>
+              </div>
+            </div>
+
+            <button type="button" id="completeBillBtn" class="btn btn-gold btn-block btn-lg" disabled>
+              Complete Sale &amp; Deduct Stock ✓
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- VIEW 4: SALES & PROFIT HISTORY                                   -->
+      <!-- ================================================================ -->
+      <section id="view-sales" class="console-view">
+        <div class="page-header">
+          <div>
+            <span class="page-eyebrow">TRANSACTIONS</span>
+            <h1>Sales &amp; Profit History</h1>
+          </div>
+          <div class="page-actions">
+            <button type="button" id="exportSalesCsvBtn" class="btn btn-outline">Export CSV</button>
+            <button type="button" class="btn btn-gold quick-sell-trigger">+ New Sale</button>
+          </div>
+        </div>
+
+        <div class="toolbar">
+          <div class="filter-controls">
+            <input type="search" id="salesSearchInput" class="search-input" placeholder="Search bill #, customer, or product...">
+            <select id="salesStatusFilter" class="filter-select">
+              <option value="all">All Payments</option>
+              <option value="paid">Paid</option>
+              <option value="pending">Pending / Credit</option>
+            </select>
+          </div>
+          <div class="sales-summary-strip" id="salesSummaryStrip"></div>
+        </div>
+
+        <div class="panel">
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Bill #</th>
+                  <th>Date</th>
+                  <th>Customer</th>
+                  <th>Items Sold</th>
+                  <th class="num">Revenue</th>
+                  <th class="num">Buy Cost</th>
+                  <th class="num">Net Profit</th>
+                  <th>Payment</th>
+                  <th class="actions-col">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="salesHistoryBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- VIEW 5: FARMERS DIRECTORY                                        -->
+      <!-- ================================================================ -->
+      <section id="view-farmers" class="console-view">
+        <div class="page-header">
+          <div>
+            <span class="page-eyebrow">PRODUCERS &amp; SUPPLIERS</span>
+            <h1>Farmers &amp; Makers Directory</h1>
+          </div>
+          <div class="page-actions">
+            <button type="button" id="addFarmerBtn" class="btn btn-primary">+ Add Farmer</button>
+          </div>
+        </div>
+
+        <div class="toolbar">
+          <div class="filter-controls">
+            <input type="search" id="farmersSearchInput" class="search-input" placeholder="Search farmer name, phone or village...">
+            <select id="farmersDuesFilter" class="filter-select">
+              <option value="all">All Farmers</option>
+              <option value="pending">Pending Payment Due</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Farmer / Producer</th>
+                  <th>Contact</th>
+                  <th>Village / Area</th>
+                  <th>Products Supplied</th>
+                  <th class="num">Total Bought</th>
+                  <th class="num">Pending Due</th>
+                  <th class="actions-col">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="farmersTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- VIEW 6: SETTINGS, CLOUD SYNC & BACKUP                            -->
+      <!-- ================================================================ -->
+      <section id="view-settings" class="console-view">
+        <div class="page-header">
+          <div>
+            <span class="page-eyebrow">SYSTEM &amp; DATA</span>
+            <h1>Settings, Cloud Sync &amp; Backup</h1>
+          </div>
+        </div>
+
+        <div class="settings-grid">
+          <div class="panel">
+            <h3>Database &amp; Sync Status</h3>
+            <p class="panel-sub" id="settingsSyncDesc"></p>
+            <div id="settingsSupabaseBox" class="settings-box"></div>
+            <div class="form-actions-row">
+              <button type="button" id="viewSchemaModalBtn" class="btn btn-outline btn-sm">View / Copy SQL Schema</button>
+              <button type="button" id="disconnectCloudOverrideBtn" class="btn btn-outline btn-sm hidden">Reset Browser Cloud Override</button>
+            </div>
+          </div>
+
+          <div class="panel">
+            <h3>Backup &amp; Restore (JSON)</h3>
+            <p class="panel-sub">Download a complete snapshot of all products, farmers, batches, and sales — or import a backup file.</p>
+            <div class="backup-actions">
+              <button type="button" id="exportJsonBtn" class="btn btn-primary">Download Full Backup (.json)</button>
+              <label class="btn btn-outline file-upload-btn">
+                Restore / Import Backup (.json)
+                <input type="file" id="importJsonInput" accept=".json,application/json" hidden>
+              </label>
+            </div>
+            <hr class="divider">
+            <h4>Quick Sample Data (For Testing)</h4>
+            <p class="panel-sub">Want to explore how profit &amp; FIFO inventory work? Load realistic Sittong sample entries.</p>
+            <div class="backup-actions">
+              <button type="button" id="loadSampleDataBtn" class="btn btn-outline btn-sm">Load Sittong Sample Data</button>
+              <button type="button" id="clearAllLocalBtn" class="btn btn-danger btn-sm hidden">Clear Local Data</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+    </main>
+  </div>
+
+  <!-- ====================================================================== -->
+  <!-- MODAL 1: ADD / EDIT STOCK PURCHASE FROM FARMER                         -->
+  <!-- ====================================================================== -->
+  <div id="stockModal" class="modal" aria-hidden="true">
+    <div class="modal-backdrop" data-close-modal="stockModal"></div>
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <div>
+          <span class="modal-eyebrow">INVENTORY INWARD</span>
+          <h3 id="stockModalTitle">Add Stock &amp; Farmer Purchase</h3>
+        </div>
+        <button type="button" class="modal-close" data-close-modal="stockModal">×</button>
+      </div>
+      <form id="stockPurchaseForm" class="modal-body">
+        <input type="hidden" id="batchEditId">
+
+        <div class="form-section-title">Product Details</div>
+        <div class="form-row-3">
+          <div class="form-group col-span-2">
+            <label for="stockProductName">Product Name *</label>
+            <input type="text" id="stockProductName" list="productSuggestions" required placeholder="e.g. Dalle Khorsani, Mustard Oil, Orthodox Tea">
+            <datalist id="productSuggestions"></datalist>
+          </div>
+          <div class="form-group">
+            <label for="stockCategory">Category</label>
+            <select id="stockCategory">
+              <option value="Fresh Produce">Fresh Produce</option>
+              <option value="Pickles & Achar">Pickles &amp; Achar</option>
+              <option value="Tea & Brews">Tea &amp; Brews</option>
+              <option value="Spices & Oils">Spices &amp; Oils</option>
+              <option value="Wild Harvest">Wild Harvest</option>
+              <option value="Dairy & Honey">Dairy &amp; Honey</option>
+              <option value="Crafts & Goods">Crafts &amp; Goods</option>
+              <option value="Other">Other</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-row-3">
+          <div class="form-group">
+            <label for="stockQty">Quantity Bought *</label>
+            <input type="number" id="stockQty" step="any" min="0.001" required placeholder="e.g. 25">
+          </div>
+          <div class="form-group">
+            <label for="stockUnit">Unit *</label>
+            <select id="stockUnit">
+              <option value="kg">kg (Kilogram)</option>
+              <option value="g">g (Gram)</option>
+              <option value="L">L (Litre)</option>
+              <option value="ml">ml (Millilitre)</option>
+              <option value="pcs">pcs (Pieces)</option>
+              <option value="jar">jar (Glass Jar)</option>
+              <option value="pack">pack (Pouch / Pack)</option>
+              <option value="bottle">bottle (Bottle)</option>
+              <option value="bunch">bunch (Bunch)</option>
+              <option value="box">box (Box)</option>
+              <option value="dozen">dozen (Dozen)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="stockLowAlert">Low Stock Alert At</label>
+            <input type="number" id="stockLowAlert" step="any" min="0" value="5">
+          </div>
+        </div>
+
+        <div class="form-row-3">
+          <div class="form-group">
+            <label for="stockBuyRate">Buy Price per <span class="stock-unit-text">unit</span> (₹) *</label>
+            <input type="number" id="stockBuyRate" step="0.01" min="0" required placeholder="e.g. 180">
+          </div>
+          <div class="form-group">
+            <label for="stockTotalCost">Total Buy Amount (₹) *</label>
+            <input type="number" id="stockTotalCost" step="0.01" min="0" required placeholder="Auto-calculates">
+          </div>
+          <div class="form-group">
+            <label for="stockSellPrice">Suggested Sell Price / <span class="stock-unit-text">unit</span> (₹)</label>
+            <input type="number" id="stockSellPrice" step="0.01" min="0" placeholder="e.g. 300">
+          </div>
+        </div>
+        <div id="stockMarginHint" class="field-hint"></div>
+
+        <div class="form-section-title">Farmer / Producer Details</div>
+        <div class="form-row-3">
+          <div class="form-group">
+            <label for="stockFarmerName">Farmer / Producer Name *</label>
+            <input type="text" id="stockFarmerName" list="farmerSuggestions" required placeholder="e.g. Pemba Sherpa">
+            <datalist id="farmerSuggestions"></datalist>
+          </div>
+          <div class="form-group">
+            <label for="stockFarmerContact">Farmer Contact (Phone)</label>
+            <input type="tel" id="stockFarmerContact" placeholder="e.g. 9832012345">
+          </div>
+          <div class="form-group">
+            <label for="stockFarmerVillage">Village / Location</label>
+            <input type="text" id="stockFarmerVillage" placeholder="e.g. Upper Bara Sittong">
+          </div>
+        </div>
+
+        <div class="form-row-3">
+          <div class="form-group">
+            <label for="stockDate">Purchase Date *</label>
+            <input type="date" id="stockDate" required>
+          </div>
+          <div class="form-group">
+            <label for="stockPaymentStatus">Payment to Farmer</label>
+            <select id="stockPaymentStatus">
+              <option value="paid">Paid</option>
+              <option value="pending">Pending / Due</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="stockNotes">Notes</label>
+            <input type="text" id="stockNotes" placeholder="Harvest quality, grade, etc.">
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline" data-close-modal="stockModal">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Inventory &amp; Purchase ✓</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ====================================================================== -->
+  <!-- MODAL 2: EDIT PRODUCT DETAILS                                          -->
+  <!-- ====================================================================== -->
+  <div id="productEditModal" class="modal" aria-hidden="true">
+    <div class="modal-backdrop" data-close-modal="productEditModal"></div>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <div>
+          <span class="modal-eyebrow">PRODUCT SETTINGS</span>
+          <h3>Edit Product Info</h3>
+        </div>
+        <button type="button" class="modal-close" data-close-modal="productEditModal">×</button>
+      </div>
+      <form id="productEditForm" class="modal-body">
+        <input type="hidden" id="editProdId">
+        <div class="form-group">
+          <label for="editProdName">Product Name *</label>
+          <input type="text" id="editProdName" required>
+        </div>
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="editProdCategory">Category</label>
+            <select id="editProdCategory">
+              <option value="Fresh Produce">Fresh Produce</option>
+              <option value="Pickles & Achar">Pickles &amp; Achar</option>
+              <option value="Tea & Brews">Tea &amp; Brews</option>
+              <option value="Spices & Oils">Spices &amp; Oils</option>
+              <option value="Wild Harvest">Wild Harvest</option>
+              <option value="Dairy & Honey">Dairy &amp; Honey</option>
+              <option value="Crafts & Goods">Crafts &amp; Goods</option>
+              <option value="Other">Other</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="editProdUnit">Unit</label>
+            <select id="editProdUnit">
+              <option value="kg">kg</option>
+              <option value="g">g</option>
+              <option value="L">L</option>
+              <option value="ml">ml</option>
+              <option value="pcs">pcs</option>
+              <option value="jar">jar</option>
+              <option value="pack">pack</option>
+              <option value="bottle">bottle</option>
+              <option value="bunch">bunch</option>
+              <option value="box">box</option>
+              <option value="dozen">dozen</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="editProdSellPrice">Default Selling Price (₹)</label>
+            <input type="number" id="editProdSellPrice" step="0.01" min="0" required>
+          </div>
+          <div class="form-group">
+            <label for="editProdLowAlert">Low Stock Alert Threshold</label>
+            <input type="number" id="editProdLowAlert" step="any" min="0" required>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline" data-close-modal="productEditModal">Cancel</button>
+          <button type="submit" class="btn btn-primary">Update Product</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ====================================================================== -->
+  <!-- MODAL 3: ADD / EDIT FARMER                                             -->
+  <!-- ====================================================================== -->
+  <div id="farmerModal" class="modal" aria-hidden="true">
+    <div class="modal-backdrop" data-close-modal="farmerModal"></div>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <div>
+          <span class="modal-eyebrow">FARMER PROFILE</span>
+          <h3 id="farmerModalTitle">Add Farmer / Producer</h3>
+        </div>
+        <button type="button" class="modal-close" data-close-modal="farmerModal">×</button>
+      </div>
+      <form id="farmerForm" class="modal-body">
+        <input type="hidden" id="editFarmerId">
+        <div class="form-group">
+          <label for="farmerNameInput">Farmer Name *</label>
+          <input type="text" id="farmerNameInput" required placeholder="Full Name">
+        </div>
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="farmerContactInput">Phone / Contact</label>
+            <input type="tel" id="farmerContactInput" placeholder="Phone number">
+          </div>
+          <div class="form-group">
+            <label for="farmerVillageInput">Village / Location</label>
+            <input type="text" id="farmerVillageInput" placeholder="e.g. Shelpu, Bara Sittong">
+          </div>
+        </div>
+        <div class="form-group">
+          <label for="farmerNotesInput">Notes</label>
+          <textarea id="farmerNotesInput" rows="2" placeholder="Specialties, bank/UPI note, etc."></textarea>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline" data-close-modal="farmerModal">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Farmer</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ====================================================================== -->
+  <!-- MODAL 4: BILL RECEIPT / SALE DETAILS                                   -->
+  <!-- ====================================================================== -->
+  <div id="receiptModal" class="modal" aria-hidden="true">
+    <div class="modal-backdrop" data-close-modal="receiptModal"></div>
+    <div class="modal-dialog">
+      <div class="modal-header no-print">
+        <div>
+          <span class="modal-eyebrow">SALE RECEIPT</span>
+          <h3>Bill &amp; Profit Summary</h3>
+        </div>
+        <button type="button" class="modal-close" data-close-modal="receiptModal">×</button>
+      </div>
+      <div id="receiptPrintArea" class="modal-body receipt-body"></div>
+      <div class="modal-footer no-print">
+        <button type="button" class="btn btn-outline" data-close-modal="receiptModal">Close</button>
+        <button type="button" id="printReceiptBtn" class="btn btn-gold">Print / Save PDF 🖨️</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ====================================================================== -->
+  <!-- MODAL 5: SQL SCHEMA VIEWER                                             -->
+  <!-- ====================================================================== -->
+  <div id="schemaModal" class="modal" aria-hidden="true">
+    <div class="modal-backdrop" data-close-modal="schemaModal"></div>
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <div>
+          <span class="modal-eyebrow">SUPABASE DATABASE</span>
+          <h3>PostgreSQL Schema (`manage/supabase-schema.sql`)</h3>
+        </div>
+        <button type="button" class="modal-close" data-close-modal="schemaModal">×</button>
+      </div>
+      <div class="modal-body">
+        <p class="panel-sub">Copy this entire SQL script and run it in your Supabase Project → SQL Editor.</p>
+        <pre id="schemaCodePreview" class="schema-pre"></pre>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline" data-close-modal="schemaModal">Close</button>
+          <button type="button" id="copySchemaModalBtn" class="btn btn-primary">Copy SQL Schema</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="manage.js"></script>
+</body>
+</html>
