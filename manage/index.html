@@ -56,59 +56,26 @@
         </div>
       </form>
 
-      <!-- Local Mode Setup / Login Form (Shown only when Cloud DB is not yet configured) -->
-      <div id="unconfiguredPanel" class="unconfigured-panel hidden">
-        <div class="auth-tabs">
-          <button type="button" class="auth-tab active" data-auth-tab="local">Quick Local Console</button>
-          <button type="button" class="auth-tab" data-auth-tab="cloud-setup">Connect Cloud DB (Phone + PC Sync)</button>
+      <!-- Owner Login Form (Default Encrypted Owner Auth) -->
+      <form id="localAuthForm" class="auth-form hidden">
+        <div class="form-group">
+          <label for="localUsername">Owner ID / Username</label>
+          <input type="text" id="localUsername" required autocomplete="username" placeholder="Enter owner username">
         </div>
-
-        <!-- Tab 1: Local Mode Login / Set PIN -->
-        <form id="localAuthForm" class="auth-form">
-          <p id="localAuthHint" class="auth-hint"></p>
-          <div class="form-group">
-            <label for="localUsername">Owner Name / Username</label>
-            <input type="text" id="localUsername" required placeholder="e.g. Prawal" value="Gorkha Admin">
+        <div class="form-group">
+          <label for="localPassword">Password</label>
+          <div class="password-wrap">
+            <input type="password" id="localPassword" required autocomplete="current-password" placeholder="Enter password">
+            <button type="button" class="toggle-pass-btn" data-target="localPassword" aria-label="Show password">Show</button>
           </div>
-          <div class="form-group">
-            <label for="localPassword" id="localPasswordLabel">Password / PIN</label>
-            <div class="password-wrap">
-              <input type="password" id="localPassword" required minlength="4" placeholder="Enter at least 4 characters">
-              <button type="button" class="toggle-pass-btn" data-target="localPassword" aria-label="Show password">Show</button>
-            </div>
-          </div>
-          <div id="localLoginError" class="form-error hidden"></div>
-          <button type="submit" id="localAuthBtn" class="btn btn-primary btn-block">Enter Management Console <span>→</span></button>
-          <p class="auth-note">Local Mode saves data in this browser with JSON export/import backup. Switch to Cloud DB anytime for live multi-device sync.</p>
-        </form>
-
-        <!-- Tab 2: Quick Connect Cloud DB (Supabase) -->
-        <form id="quickCloudSetupForm" class="auth-form hidden">
-          <div class="setup-steps">
-            <p><strong>Sync live across phone &amp; laptop with free Supabase:</strong></p>
-            <ol>
-              <li>Create a free project at <strong>supabase.com</strong>.</li>
-              <li>Open <strong>SQL Editor</strong> and run the schema (<button type="button" id="copySchemaQuickBtn" class="link-btn">Copy SQL Schema</button>).</li>
-              <li>In <strong>Authentication → Users</strong>, add your Owner email &amp; password (and turn OFF public signups).</li>
-              <li>Paste your <strong>Project URL</strong> &amp; <strong>Anon Public Key</strong> below (and in <code>manage/config.js</code> for permanent multi-device access):</li>
-            </ol>
-          </div>
-          <div class="form-group">
-            <label for="setupSupabaseUrl">Supabase Project URL</label>
-            <input type="url" id="setupSupabaseUrl" required placeholder="https://xxxxxxxxxxxx.supabase.co">
-          </div>
-          <div class="form-group">
-            <label for="setupSupabaseKey">Supabase Anon Key</label>
-            <input type="text" id="setupSupabaseKey" required placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...">
-          </div>
-          <div id="setupCloudError" class="form-error hidden"></div>
-          <button type="submit" class="btn btn-primary btn-block">Save &amp; Switch to Cloud Login <span>→</span></button>
-        </form>
-
+        </div>
+        <div id="localLoginError" class="form-error hidden"></div>
+        <button type="submit" id="localAuthBtn" class="btn btn-primary btn-block">Sign In to Console <span>→</span></button>
         <div class="auth-footer-links">
           <a href="../index.html">← Back to Main Website</a>
+          <span class="sub-text" style="margin:0;">Encrypted Owner Access</span>
         </div>
-      </div>
+      </form>
     </div>
   </div>
 
@@ -712,6 +679,19 @@
               <button type="button" id="viewSchemaModalBtn" class="btn btn-outline btn-sm">View / Copy SQL Schema</button>
               <button type="button" id="disconnectCloudOverrideBtn" class="btn btn-outline btn-sm hidden">Reset Browser Cloud Override</button>
             </div>
+            <form id="quickCloudSetupForm" class="auth-form" style="margin-top:16px;">
+              <div class="form-section-title">Connect Cloud DB (Optional Phone + PC Sync)</div>
+              <div class="form-group">
+                <label for="setupSupabaseUrl">Supabase Project URL</label>
+                <input type="url" id="setupSupabaseUrl" required placeholder="https://xxxxxxxxxxxx.supabase.co">
+              </div>
+              <div class="form-group">
+                <label for="setupSupabaseKey">Supabase Anon Key</label>
+                <input type="text" id="setupSupabaseKey" required placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...">
+              </div>
+              <div id="setupCloudError" class="form-error hidden"></div>
+              <button type="submit" class="btn btn-outline btn-sm">Save &amp; Enable Cloud Sync</button>
+            </form>
           </div>
 
           <div class="panel">

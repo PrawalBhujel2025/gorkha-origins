@@ -7,9 +7,12 @@
   "use strict";
 
   const LOCAL_DB_KEY = "gorkha_origins_manage_db_v1";
-  const LOCAL_AUTH_KEY = "gorkha_origins_local_auth_v1";
   const LOCAL_SESSION_KEY = "gorkha_origins_local_session_v1";
   const CLOUD_OVERRIDE_KEY = "gorkha_origins_cloud_override_v1";
+
+  // Encrypted (Salted SHA-256) Owner Credentials
+  const OWNER_USER_HASH = "b882d93d40b025b9eaac258eea02d410f58b9a434b6ad70e089dc1cbde6c8d89";
+  const OWNER_PASS_HASH = "e4b7df1fc16a1aa8b7ee3925037f50ee5025ac1130bd482fdf96cd58a80fc56b";
 
   const SQL_SCHEMA_TEXT = `-- Gorkha Origins Management Console — Supabase Schema
 create extension if not exists pgcrypto;
@@ -179,15 +182,77 @@ create policy "Authenticated owner access" on public.sale_items for all to authe
     });
   }
 
-  async function hashPassword(str) {
-    if (window.crypto && window.crypto.subtle) {
-      const msgBuffer = new TextEncoder().encode("gorkha-salt:" + str);
-      const hashBuffer = await window.crypto.subtle.digest("SHA-256", msgBuffer);
-      return Array.from(new Uint8Array(hashBuffer))
-        .map((b) => b.toString(16).padStart(2, "0"))
-        .join("");
+  // Pure-JS SHA-256 (works identically on https://, http://, file://, and Node)
+  function sha256Hex(ascii) {
+    const rightRotate = (value, amount) => (value >>> amount) | (value << (32 - amount));
+    const mathPow = Math.pow;
+    const maxWord = mathPow(2, 32);
+    let result = "";
+    const words = [];
+    const utf8 = unescape(encodeURIComponent(ascii));
+    const asciiBitLength = utf8.length * 8;
+    let hash = [];
+    let k = [];
+    let primeCounter = 0;
+
+    const isComposite = {};
+    for (let candidate = 2; primeCounter < 64; candidate++) {
+      if (!isComposite[candidate]) {
+        for (let i = 0; i < 313; i += candidate) isComposite[i] = candidate;
+        hash[primeCounter] = (mathPow(candidate, 0.5) * maxWord) | 0;
+        k[primeCounter++] = (mathPow(candidate, 1 / 3) * maxWord) | 0;
+      }
     }
-    return btoa("gorkha-salt:" + str);
+
+    const padded = utf8 + "\x80";
+    let msg = padded;
+    while ((msg.length % 64) - 56) msg += "\x00";
+    for (let i = 0; i < msg.length; i++) {
+      const j = msg.charCodeAt(i);
+      if (j >> 8) return "";
+      words[i >> 2] |= j << (((3 - i) % 4) * 8);
+    }
+    words[words.length] = (asciiBitLength / maxWord) | 0;
+    words[words.length] = asciiBitLength;
+
+    for (let j = 0; j < words.length;) {
+      const w = words.slice(j, (j += 16));
+      const oldHash = hash;
+      hash = hash.slice(0, 8);
+      for (let i = 0; i < 64; i++) {
+        const w15 = w[i - 15];
+        const w2 = w[i - 2];
+        const a = hash[0];
+        const e = hash[4];
+        const temp1 =
+          hash[7] +
+          (rightRotate(e, 6) ^ rightRotate(e, 11) ^ rightRotate(e, 25)) +
+          ((e & hash[5]) ^ (~e & hash[6])) +
+          k[i] +
+          (w[i] =
+            i < 16
+              ? w[i]
+              : (w[i - 16] +
+                  (rightRotate(w15, 7) ^ rightRotate(w15, 18) ^ (w15 >>> 3)) +
+                  w[i - 7] +
+                  (rightRotate(w2, 17) ^ rightRotate(w2, 19) ^ (w2 >>> 10))) |
+                0);
+        const temp2 =
+          (rightRotate(a, 2) ^ rightRotate(a, 13) ^ rightRotate(a, 22)) +
+          ((a & hash[1]) ^ (a & hash[2]) ^ (hash[1] & hash[2]));
+        hash = [(temp1 + temp2) | 0].concat(hash);
+        hash[4] = (hash[4] + temp1) | 0;
+      }
+      for (let i = 0; i < 8; i++) hash[i] = (hash[i] + oldHash[i]) | 0;
+    }
+
+    for (let i = 0; i < 8; i++) {
+      for (let j = 3; j + 1; j--) {
+        const b = (hash[i] >> (j * 8)) & 255;
+        result += (b < 16 ? "0" : "") + b.toString(16);
+      }
+    }
+    return result;
   }
 
   function showToast(msg, type = "info") {
@@ -264,9 +329,9 @@ create policy "Authenticated owner access" on public.sale_items for all to authe
       state.mode = "cloud";
       state.supabase = window.supabase.createClient(cfg.url, cfg.key);
       $("authModeBanner").className = "auth-mode-banner cloud";
-      $("authModeBanner").textContent = "Cloud Sync Active (Supabase) — Data syncs securely across all your devices.";
+      $("authModeBanner").textContent = "Cloud Sync Active (Supabase) — Sign in with your Cloud Owner account.";
       $("cloudLoginForm").classList.remove("hidden");
-      $("unconfiguredPanel").classList.add("hidden");
+      $("localAuthForm").classList.add("hidden");
 
       const { data, error } = await state.supabase.auth.getSession();
       if (!error && data && data.session && data.session.user) {
@@ -279,27 +344,15 @@ create policy "Authenticated owner access" on public.sale_items for all to authe
       state.mode = "local";
       state.supabase = null;
       $("authModeBanner").className = "auth-mode-banner local";
-      $("authModeBanner").textContent = "Cloud DB not configured yet — Use Quick Local Console or connect Supabase below.";
+      $("authModeBanner").textContent = "Owner Console — Sign in with your Gorkha Origins credentials.";
       $("cloudLoginForm").classList.add("hidden");
-      $("unconfiguredPanel").classList.remove("hidden");
-
-      const savedLocalAuth = localStorage.getItem(LOCAL_AUTH_KEY);
-      if (savedLocalAuth) {
-        const parsed = JSON.parse(savedLocalAuth);
-        $("localUsername").value = parsed.username || "Gorkha Admin";
-        $("localAuthHint").textContent = "Sign in with your Local Console password.";
-        $("localPasswordLabel").textContent = "Password / PIN";
-        $("localAuthBtn").innerHTML = "Unlock Console <span>→</span>";
-      } else {
-        $("localAuthHint").textContent = "First-time setup: choose an Owner Name and Password/PIN to protect this console.";
-        $("localPasswordLabel").textContent = "Create Password / PIN";
-        $("localAuthBtn").innerHTML = "Create &amp; Enter Console <span>→</span>";
-      }
+      $("localAuthForm").classList.remove("hidden");
+      $("localUsername").value = "";
+      $("localPassword").value = "";
 
       const activeSession = sessionStorage.getItem(LOCAL_SESSION_KEY);
-      if (activeSession && savedLocalAuth) {
-        const parsed = JSON.parse(savedLocalAuth);
-        state.userEmail = parsed.username || "Local Owner";
+      if (activeSession === OWNER_USER_HASH) {
+        state.userEmail = "Gorkha Origins";
         await enterConsole();
       } else {
         showAuthScreen();
@@ -2139,17 +2192,6 @@ create policy "Authenticated owner access" on public.sale_items for all to authe
       });
     });
 
-    // Unconfigured Auth Tabs
-    document.querySelectorAll(".auth-tab").forEach((tab) => {
-      tab.addEventListener("click", () => {
-        document.querySelectorAll(".auth-tab").forEach((t) => t.classList.remove("active"));
-        tab.classList.add("active");
-        const mode = tab.getAttribute("data-auth-tab");
-        $("localAuthForm").classList.toggle("hidden", mode !== "local");
-        $("quickCloudSetupForm").classList.toggle("hidden", mode !== "cloud-setup");
-      });
-    });
-
     // Cloud Login Submit
     $("cloudLoginForm").addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -2175,51 +2217,50 @@ create policy "Authenticated owner access" on public.sale_items for all to authe
       }
     });
 
-    // Local Auth Submit
+    // Encrypted Owner Login Submit
     $("localAuthForm").addEventListener("submit", async (e) => {
       e.preventDefault();
       const errBox = $("localLoginError");
       errBox.classList.add("hidden");
-      const username = $("localUsername").value.trim() || "Owner";
+      const rawUser = $("localUsername").value.trim().replace(/\s+/g, " ").toLowerCase();
       const password = $("localPassword").value;
-      const hash = await hashPassword(password);
 
-      const saved = localStorage.getItem(LOCAL_AUTH_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (parsed.hash !== hash) {
-          errBox.textContent = "Incorrect password/PIN.";
-          errBox.classList.remove("hidden");
-          return;
-        }
-      } else {
-        localStorage.setItem(LOCAL_AUTH_KEY, JSON.stringify({ username, hash }));
-      }
-      sessionStorage.setItem(LOCAL_SESSION_KEY, "1");
-      state.userEmail = username;
-      await enterConsole();
-    });
+      const uHash = sha256Hex("go-user-v1:" + rawUser);
+      const pHash = sha256Hex("go-pass-v1:" + password);
 
-    // Quick Cloud Setup Submit
-    $("quickCloudSetupForm").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const url = $("setupSupabaseUrl").value.trim();
-      const key = $("setupSupabaseKey").value.trim();
-      const errBox = $("setupCloudError");
-      errBox.classList.add("hidden");
-      if (!url.startsWith("https://") || key.length < 20) {
-        errBox.textContent = "Please enter a valid Supabase URL (https://...) and Anon Key.";
+      if (uHash !== OWNER_USER_HASH || pHash !== OWNER_PASS_HASH) {
+        errBox.textContent = "Invalid Owner ID or password.";
         errBox.classList.remove("hidden");
         return;
       }
-      localStorage.setItem(CLOUD_OVERRIDE_KEY, JSON.stringify({ SUPABASE_URL: url, SUPABASE_ANON_KEY: key }));
-      showToast("Cloud connection saved! Please sign in with your Supabase Owner account.", "success");
-      await initAuth();
+
+      sessionStorage.setItem(LOCAL_SESSION_KEY, OWNER_USER_HASH);
+      state.userEmail = "Gorkha Origins";
+      await enterConsole();
     });
+
+    // Optional Cloud Setup Submit (Inside Settings)
+    if ($("quickCloudSetupForm")) {
+      $("quickCloudSetupForm").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const url = $("setupSupabaseUrl").value.trim();
+        const key = $("setupSupabaseKey").value.trim();
+        const errBox = $("setupCloudError");
+        errBox.classList.add("hidden");
+        if (!url.startsWith("https://") || key.length < 20) {
+          errBox.textContent = "Please enter a valid Supabase URL (https://...) and Anon Key.";
+          errBox.classList.remove("hidden");
+          return;
+        }
+        localStorage.setItem(CLOUD_OVERRIDE_KEY, JSON.stringify({ SUPABASE_URL: url, SUPABASE_ANON_KEY: key }));
+        showToast("Cloud connection saved! Please sign in with your Supabase Owner account.", "success");
+        await initAuth();
+      });
+    }
 
     $("openSetupFromLoginBtn").addEventListener("click", () => {
       const cfg = getCloudConfig();
-      if (!cfg.isFromFile && confirm("Switch back to Setup / Local Mode panel?")) {
+      if (!cfg.isFromFile && confirm("Switch back to standard Gorkha Origins Owner login?")) {
         localStorage.removeItem(CLOUD_OVERRIDE_KEY);
         initAuth();
       } else {
@@ -2236,7 +2277,6 @@ create policy "Authenticated owner access" on public.sale_items for all to authe
         showToast("Open Settings -> View SQL Schema to copy manually.", "info");
       }
     };
-    $("copySchemaQuickBtn").addEventListener("click", copySchema);
     $("copySchemaModalBtn").addEventListener("click", copySchema);
     $("viewSchemaModalBtn").addEventListener("click", () => {
       $("schemaCodePreview").textContent = SQL_SCHEMA_TEXT;
