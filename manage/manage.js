@@ -324,6 +324,8 @@ create policy "Authenticated owner access" on public.sale_items for all to authe
   // =========================================================================
 
   async function initAuth() {
+    // Purge any legacy PIN/custom-auth key from earlier builds
+    try { localStorage.removeItem("gorkha_origins_local_auth_v1"); } catch (_) {}
     const cfg = getCloudConfig();
     if (cfg.url && cfg.key && window.supabase) {
       state.mode = "cloud";
