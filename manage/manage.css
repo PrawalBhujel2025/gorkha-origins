@@ -788,6 +788,29 @@ code {
 }
 
 /* Simple Crisp Bar Chart */
+.dash-product-select {
+  width: auto;
+  min-width: 175px;
+  padding: 7px 11px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.chart-controls-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+.chart-mode-tabs .sub-tab {
+  padding: 5px 10px;
+  font-size: 11.5px;
+}
+.report-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
 .chart-legend {
   display: flex;
   gap: 14px;
@@ -809,8 +832,8 @@ code {
   display: flex;
   align-items: flex-end;
   gap: 14px;
-  height: 220px;
-  padding: 18px 8px 6px;
+  height: 235px;
+  padding: 24px 8px 6px;
   border-bottom: 1px solid var(--border);
   overflow-x: auto;
 }
@@ -823,26 +846,43 @@ code {
 }
 .chart-col {
   flex: 1;
-  min-width: 56px;
+  min-width: 64px;
   display: flex;
   flex-direction: column;
   align-items: center;
   height: 100%;
   justify-content: flex-end;
+  cursor: pointer;
+  border-radius: 8px;
+  padding: 4px 2px;
+  transition: background 0.15s ease;
+}
+.chart-col:hover, .chart-col.selected {
+  background: #f7f3e8;
+}
+.chart-top-val {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--emerald);
+  margin-bottom: 4px;
+  white-space: nowrap;
+}
+.chart-top-val.is-loss {
+  color: var(--red);
 }
 .chart-bars {
   display: flex;
   align-items: flex-end;
   gap: 4px;
-  height: 165px;
+  height: 155px;
   width: 100%;
   justify-content: center;
 }
 .chart-bar {
-  width: 12px;
+  width: 13px;
   border-radius: 4px 4px 0 0;
   transition: height 0.3s ease;
-  min-height: 2px;
+  min-height: 3px;
   position: relative;
 }
 .chart-bar.bar-rev { background: #243b2b; }
@@ -852,8 +892,25 @@ code {
 .chart-label {
   font-size: 10.5px;
   color: var(--text-muted);
-  margin-top: 8px;
+  margin-top: 7px;
   white-space: nowrap;
+  max-width: 82px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+.chart-hover-bar {
+  margin-top: 10px;
+  padding: 9px 12px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 12px;
+  color: var(--text-main);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
 }
 
 /* Alerts Widget */

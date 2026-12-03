@@ -114,6 +114,9 @@ create policy "Authenticated owner access" on public.sale_items for all to authe
     activeView: "dashboard",
     invSubTab: "summary",
     dashPeriod: "all",
+    dashProductId: "all",
+    chartMode: "monthly",
+    reportTab: "product",
     dashDateFrom: "",
     dashDateTo: ""
   };
@@ -546,6 +549,18 @@ create policy "Authenticated owner access" on public.sale_items for all to authe
         .map((f) => `<option value="${escapeHtml(f.name)}">${escapeHtml(f.contact || "")}</option>`)
         .join("");
     }
+    const dashProdSel = $("dashProductFilter");
+    if (dashProdSel) {
+      const prev = state.dashProductId || "all";
+      dashProdSel.innerHTML = `<option value="all">All Products</option>` +
+        state.products.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)} (${escapeHtml(p.unit)})</option>`).join("");
+      if (prev === "all" || state.products.some((p) => p.id === prev)) {
+        dashProdSel.value = prev;
+      } else {
+        state.dashProductId = "all";
+        dashProdSel.value = "all";
+      }
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -574,23 +589,79 @@ create policy "Authenticated owner access" on public.sale_items for all to authe
     return true;
   }
 
-  function renderDashboard() {
-    const filteredSales = state.sales.filter((s) => isDateInPeriod(s.sale_date));
-    const filteredBatches = state.batches.filter((b) => isDateInPeriod(b.purchase_date));
+  function formatMonthLabel(ym) {
+    if (!ym || ym.length < 7) return ym || "Unknown";
+    const [y, m] = ym.split("-");
+    const names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const idx = parseInt(m, 10) - 1;
+    return `${names[idx] || m} ${y}`;
+  }
 
-    const totalRevenue = filteredSales.reduce((acc, s) => acc + (Number(s.total_revenue) || 0), 0);
-    const totalCogs = filteredSales.reduce((acc, s) => acc + (Number(s.total_cost) || 0), 0);
-    const totalProfit = filteredSales.reduce((acc, s) => acc + (Number(s.total_profit) || 0), 0);
+  function formatShortDate(iso) {
+    if (!iso || iso.length < 10) return iso || "Unknown";
+    const [, m, d] = iso.split("-");
+    const names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const idx = parseInt(m, 10) - 1;
+    return `${d} ${names[idx] || m}`;
+  }
+
+  function formatCompactRupee(val) {
+    const n = Number(val) || 0;
+    const sign = n < 0 ? "-" : "";
+    const abs = Math.abs(n);
+    if (abs >= 100000) return `${sign}₹${(abs / 100000).toFixed(1)}L`;
+    if (abs >= 1000) return `${sign}₹${(abs / 1000).toFixed(1)}k`;
+    return `${sign}₹${Math.round(abs)}`;
+  }
+
+  function getDashboardFilteredData() {
+    const periodSales = state.sales.filter((s) => isDateInPeriod(s.sale_date));
+    const saleMap = new Map(periodSales.map((s) => [s.id, s]));
+    const prodFilter = state.dashProductId || "all";
+
+    let filteredSaleItems = state.saleItems.filter((si) => saleMap.has(si.sale_id));
+    if (prodFilter !== "all") {
+      filteredSaleItems = filteredSaleItems.filter((si) => si.product_id === prodFilter);
+    }
+
+    const matchingSaleIds = new Set(filteredSaleItems.map((si) => si.sale_id));
+    const filteredSales = prodFilter === "all"
+      ? periodSales
+      : periodSales.filter((s) => matchingSaleIds.has(s.id));
+
+    let filteredBatches = state.batches.filter((b) => isDateInPeriod(b.purchase_date));
+    if (prodFilter !== "all") {
+      filteredBatches = filteredBatches.filter((b) => b.product_id === prodFilter);
+    }
+
+    return { filteredSales, filteredSaleItems, filteredBatches, saleMap };
+  }
+
+  function renderDashboard() {
+    const prodFilter = state.dashProductId || "all";
+    const { filteredSales, filteredSaleItems, filteredBatches, saleMap } = getDashboardFilteredData();
+
+    const totalRevenue = prodFilter === "all"
+      ? filteredSales.reduce((acc, s) => acc + (Number(s.total_revenue) || 0), 0)
+      : filteredSaleItems.reduce((acc, si) => acc + (Number(si.line_revenue) || 0), 0);
+    const totalCogs = prodFilter === "all"
+      ? filteredSales.reduce((acc, s) => acc + (Number(s.total_cost) || 0), 0)
+      : filteredSaleItems.reduce((acc, si) => acc + (Number(si.line_cost) || 0), 0);
+    const totalProfit = prodFilter === "all"
+      ? filteredSales.reduce((acc, s) => acc + (Number(s.total_profit) || 0), 0)
+      : filteredSaleItems.reduce((acc, si) => acc + (Number(si.line_profit) || 0), 0);
     const marginPct = totalRevenue > 0 ? (totalProfit / totalRevenue) * 100 : 0;
 
     const totalPurchased = filteredBatches.reduce((acc, b) => acc + (Number(b.total_buy_cost) || 0), 0);
 
-    // Current stock value & pending farmer dues are always current totals
-    const currentStockVal = state.batches.reduce(
+    const stockBatches = prodFilter === "all"
+      ? state.batches
+      : state.batches.filter((b) => b.product_id === prodFilter);
+    const currentStockVal = stockBatches.reduce(
       (acc, b) => acc + (Number(b.qty_remaining) || 0) * (Number(b.buy_price_per_unit) || 0),
       0
     );
-    const pendingFarmerDues = state.batches
+    const pendingFarmerDues = stockBatches
       .filter((b) => b.payment_status === "pending")
       .reduce((acc, b) => acc + (Number(b.total_buy_cost) || 0), 0);
 
@@ -606,51 +677,150 @@ create policy "Authenticated owner access" on public.sale_items for all to authe
     $("kpiStockValue").textContent = formatINR(currentStockVal);
     $("kpiFarmerDues").textContent = `Farmer dues pending: ${formatINR(pendingFarmerDues)}`;
 
-    renderProfitChart(filteredSales);
+    renderProfitChart(filteredSales, filteredSaleItems, saleMap);
     renderAlertsWidget();
-    renderProductProfitTable(filteredSales);
+    renderReportTables(filteredSales, filteredSaleItems, saleMap);
   }
 
-  function renderProfitChart(salesList) {
+  function renderProfitChart(salesList, saleItemsList, saleMap) {
     const container = $("profitChartContainer");
-    if (!salesList.length) {
-      container.innerHTML = `<div class="chart-empty">No sales in this period yet. Record a sale to see Revenue vs Cost &amp; Profit.</div>`;
+    const hoverBar = $("chartHoverBar");
+    const mode = state.chartMode || "monthly";
+
+    if (mode === "monthly") {
+      $("chartTitle").textContent = "Monthly Sales & Profit Graph";
+      $("chartSubtitle").textContent = "Sales revenue, buying cost & net profit per month";
+    } else if (mode === "daily") {
+      $("chartTitle").textContent = "Date-wise Sales & Profit Graph";
+      $("chartSubtitle").textContent = "Daily revenue, buying cost & net profit breakdown";
+    } else {
+      $("chartTitle").textContent = "Product-wise Sales & Profit Graph";
+      $("chartSubtitle").textContent = "Compare which product brings the highest revenue & profit";
+    }
+
+    if (!salesList.length || !saleItemsList.length) {
+      container.innerHTML = `<div class="chart-empty">No sales match this filter yet. Record a sale to view Revenue, Cost &amp; Profit graphs.</div>`;
+      if (hoverBar) hoverBar.innerHTML = `No sales data available for the selected filter.`;
       return;
     }
 
-    // Group by sale_date (most recent up to 10 days)
-    const grouped = {};
-    salesList.forEach((s) => {
-      const key = s.sale_date || "Unknown";
-      if (!grouped[key]) grouped[key] = { rev: 0, cost: 0, profit: 0 };
-      grouped[key].rev += Number(s.total_revenue) || 0;
-      grouped[key].cost += Number(s.total_cost) || 0;
-      grouped[key].profit += Number(s.total_profit) || 0;
-    });
+    const buckets = new Map();
+    const addProductQty = (bucket, productName, unit, qty) => {
+      const k = `${productName}__${unit}`;
+      if (!bucket.prodMap.has(k)) bucket.prodMap.set(k, { name: productName, unit, qty: 0 });
+      bucket.prodMap.get(k).qty = round3(bucket.prodMap.get(k).qty + (Number(qty) || 0));
+    };
 
-    const dates = Object.keys(grouped).sort().slice(-10);
+    if (mode === "monthly" || mode === "daily") {
+      saleItemsList.forEach((si) => {
+        const sale = saleMap.get(si.sale_id);
+        if (!sale) return;
+        const d = sale.sale_date || "Unknown";
+        const key = mode === "monthly" ? d.slice(0, 7) : d;
+        if (!buckets.has(key)) {
+          buckets.set(key, {
+            key,
+            label: mode === "monthly" ? formatMonthLabel(key) : formatShortDate(key),
+            fullLabel: mode === "monthly" ? formatMonthLabel(key) : key,
+            rev: 0,
+            cost: 0,
+            profit: 0,
+            saleIds: new Set(),
+            prodMap: new Map()
+          });
+        }
+        const b = buckets.get(key);
+        b.rev += Number(si.line_revenue) || 0;
+        b.cost += Number(si.line_cost) || 0;
+        b.profit += Number(si.line_profit) || 0;
+        b.saleIds.add(si.sale_id);
+        addProductQty(b, si.product_name, si.unit, si.qty_sold);
+      });
+    } else {
+      saleItemsList.forEach((si) => {
+        const key = si.product_id || si.product_name;
+        if (!buckets.has(key)) {
+          buckets.set(key, {
+            key,
+            label: si.product_name,
+            fullLabel: si.product_name,
+            rev: 0,
+            cost: 0,
+            profit: 0,
+            saleIds: new Set(),
+            prodMap: new Map()
+          });
+        }
+        const b = buckets.get(key);
+        b.rev += Number(si.line_revenue) || 0;
+        b.cost += Number(si.line_cost) || 0;
+        b.profit += Number(si.line_profit) || 0;
+        b.saleIds.add(si.sale_id);
+        addProductQty(b, si.product_name, si.unit, si.qty_sold);
+      });
+    }
+
+    let entries = Array.from(buckets.values());
+    if (mode === "monthly" || mode === "daily") {
+      entries.sort((a, b) => a.key.localeCompare(b.key));
+      entries = entries.slice(-12);
+    } else {
+      entries.sort((a, b) => b.profit - a.profit);
+      entries = entries.slice(0, 10);
+    }
+
     const maxVal = Math.max(
       1,
-      ...dates.map((d) => Math.max(grouped[d].rev, grouped[d].cost, Math.abs(grouped[d].profit)))
+      ...entries.map((g) => Math.max(g.rev, g.cost, Math.abs(g.profit)))
     );
 
-    container.innerHTML = dates.map((d) => {
-      const g = grouped[d];
-      const hRev = Math.max(4, Math.round((g.rev / maxVal) * 155));
-      const hCost = Math.max(4, Math.round((g.cost / maxVal) * 155));
-      const hProf = Math.max(4, Math.round((Math.abs(g.profit) / maxVal) * 155));
-      const label = d.slice(5); // MM-DD
+    const formatProductsList = (prodMap) =>
+      Array.from(prodMap.values())
+        .map((p) => `${formatQty(p.qty, p.unit)} ${p.name}`)
+        .join(", ");
+
+    container.innerHTML = entries.map((g, idx) => {
+      const hRev = Math.max(4, Math.round((g.rev / maxVal) * 145));
+      const hCost = Math.max(4, Math.round((g.cost / maxVal) * 145));
+      const hProf = Math.max(4, Math.round((Math.abs(g.profit) / maxVal) * 145));
+      const prodSummary = formatProductsList(g.prodMap);
       return `
-        <div class="chart-col" title="${escapeHtml(d)}: Revenue ${formatINR(g.rev)}, Cost ${formatINR(g.cost)}, Profit ${formatINR(g.profit)}">
+        <div class="chart-col" data-chart-idx="${idx}" title="${escapeHtml(g.fullLabel)}: Revenue ${formatINR(g.rev)}, Cost ${formatINR(g.cost)}, Profit ${formatINR(g.profit)} | ${escapeHtml(prodSummary)}">
+          <div class="chart-top-val ${g.profit < 0 ? "is-loss" : ""}">${g.profit >= 0 ? "+" : ""}${escapeHtml(formatCompactRupee(g.profit))}</div>
           <div class="chart-bars">
             <div class="chart-bar bar-rev" style="height:${hRev}px"></div>
             <div class="chart-bar bar-cost" style="height:${hCost}px"></div>
             <div class="chart-bar ${g.profit >= 0 ? "bar-profit" : "bar-loss"}" style="height:${hProf}px"></div>
           </div>
-          <div class="chart-label">${escapeHtml(label)}</div>
+          <div class="chart-label">${escapeHtml(g.label)}</div>
         </div>
       `;
     }).join("");
+
+    const showBarDetails = (idx) => {
+      const g = entries[idx];
+      if (!g || !hoverBar) return;
+      container.querySelectorAll(".chart-col").forEach((c) => c.classList.remove("selected"));
+      const activeCol = container.querySelector(`[data-chart-idx="${idx}"]`);
+      if (activeCol) activeCol.classList.add("selected");
+      const prodSummary = formatProductsList(g.prodMap);
+      const margin = g.rev > 0 ? ((g.profit / g.rev) * 100).toFixed(1) : "0.0";
+      hoverBar.innerHTML = `
+        <strong>${escapeHtml(g.fullLabel)}</strong>
+        <span>Bills: <strong>${g.saleIds.size}</strong></span>
+        <span>Revenue: <strong>${formatINR(g.rev)}</strong></span>
+        <span>Cost: <strong>${formatINR(g.cost)}</strong></span>
+        <span class="${g.profit >= 0 ? "profit-pos" : "profit-neg"}">Net Profit: ${g.profit >= 0 ? "+" : ""}${formatINR(g.profit)} (${margin}%)</span>
+        <span class="sub-text" style="margin:0;">Sold: ${escapeHtml(prodSummary)}</span>
+      `;
+    };
+
+    container.querySelectorAll(".chart-col").forEach((col) => {
+      const idx = Number(col.getAttribute("data-chart-idx"));
+      col.addEventListener("mouseenter", () => showBarDetails(idx));
+      col.addEventListener("click", () => showBarDetails(idx));
+    });
+    if (entries.length) showBarDetails(entries.length - 1);
   }
 
   function renderAlertsWidget() {
@@ -711,40 +881,125 @@ create policy "Authenticated owner access" on public.sale_items for all to authe
     `).join("");
   }
 
-  function renderProductProfitTable(filteredSales) {
-    const body = $("productProfitTableBody");
-    const saleIdsSet = new Set(filteredSales.map((s) => s.id));
-    const filteredSaleItems = state.saleItems.filter((si) => saleIdsSet.has(si.sale_id));
+  function buildTimeReportBuckets(mode, filteredSaleItems, saleMap) {
+    const map = new Map();
+    filteredSaleItems.forEach((si) => {
+      const sale = saleMap.get(si.sale_id);
+      if (!sale) return;
+      const d = sale.sale_date || "Unknown";
+      const key = mode === "monthly" ? d.slice(0, 7) : d;
+      if (!map.has(key)) {
+        map.set(key, {
+          key,
+          label: mode === "monthly" ? formatMonthLabel(key) : key,
+          saleIds: new Set(),
+          prodMap: new Map(),
+          rev: 0,
+          cost: 0,
+          profit: 0
+        });
+      }
+      const bucket = map.get(key);
+      bucket.saleIds.add(si.sale_id);
+      bucket.rev += Number(si.line_revenue) || 0;
+      bucket.cost += Number(si.line_cost) || 0;
+      bucket.profit += Number(si.line_profit) || 0;
 
-    if (!state.products.length && !filteredSaleItems.length) {
-      body.innerHTML = `<tr><td colspan="8" class="empty-state">No products recorded yet. Click "+ Buy from Farmer" to add inventory.</td></tr>`;
-      return;
+      const pk = `${si.product_name}__${si.unit}`;
+      if (!bucket.prodMap.has(pk)) bucket.prodMap.set(pk, { name: si.product_name, unit: si.unit, qty: 0 });
+      bucket.prodMap.get(pk).qty = round3(bucket.prodMap.get(pk).qty + (Number(si.qty_sold) || 0));
+    });
+    return Array.from(map.values()).sort((a, b) => b.key.localeCompare(a.key));
+  }
+
+  function renderReportTables(filteredSales, filteredSaleItems, saleMap) {
+    const tab = state.reportTab || "product";
+    $("reportPanelProduct").classList.toggle("hidden", tab !== "product");
+    $("reportPanelMonthly").classList.toggle("hidden", tab !== "monthly");
+    $("reportPanelDaily").classList.toggle("hidden", tab !== "daily");
+
+    // 1. Product-wise Profit Table
+    const prodBody = $("productProfitTableBody");
+    const prodList = (state.dashProductId && state.dashProductId !== "all")
+      ? state.products.filter((p) => p.id === state.dashProductId)
+      : state.products;
+
+    if (!prodList.length && !filteredSaleItems.length) {
+      prodBody.innerHTML = `<tr><td colspan="8" class="empty-state">No products recorded yet. Click "+ Buy from Farmer" to add inventory.</td></tr>`;
+    } else {
+      prodBody.innerHTML = prodList.map((p) => {
+        const sum = getProductStockSummary(p);
+        const pSales = filteredSaleItems.filter((si) => si.product_id === p.id);
+        const qtySold = pSales.reduce((a, x) => a + (Number(x.qty_sold) || 0), 0);
+        const rev = pSales.reduce((a, x) => a + (Number(x.line_revenue) || 0), 0);
+        const cost = pSales.reduce((a, x) => a + (Number(x.line_cost) || 0), 0);
+        const profit = pSales.reduce((a, x) => a + (Number(x.line_profit) || 0), 0);
+        const margin = rev > 0 ? (profit / rev) * 100 : 0;
+
+        return `
+          <tr>
+            <td><strong>${escapeHtml(p.name)}</strong><span class="sub-text">${escapeHtml(p.category)}</span></td>
+            <td class="num">${escapeHtml(formatQty(sum.totalBought, p.unit))}</td>
+            <td class="num">${escapeHtml(formatQty(qtySold, p.unit))}</td>
+            <td class="num"><strong>${escapeHtml(formatQty(sum.remaining, p.unit))}</strong></td>
+            <td class="num">${formatINR(rev)}</td>
+            <td class="num">${formatINR(cost)}</td>
+            <td class="num ${profit >= 0 ? "profit-pos" : "profit-neg"}">${profit >= 0 ? "+" : ""}${formatINR(profit)}</td>
+            <td class="num">${margin.toFixed(1)}%</td>
+          </tr>
+        `;
+      }).join("");
     }
 
-    const rows = state.products.map((p) => {
-      const sum = getProductStockSummary(p);
-      const pSales = filteredSaleItems.filter((si) => si.product_id === p.id);
-      const qtySold = pSales.reduce((a, x) => a + (Number(x.qty_sold) || 0), 0);
-      const rev = pSales.reduce((a, x) => a + (Number(x.line_revenue) || 0), 0);
-      const cost = pSales.reduce((a, x) => a + (Number(x.line_cost) || 0), 0);
-      const profit = pSales.reduce((a, x) => a + (Number(x.line_profit) || 0), 0);
-      const margin = rev > 0 ? (profit / rev) * 100 : 0;
+    // 2. Month-wise Sales & Products Table
+    const monthlyRows = buildTimeReportBuckets("monthly", filteredSaleItems, saleMap);
+    const monthlyBody = $("monthlyReportTableBody");
+    if (!monthlyRows.length) {
+      monthlyBody.innerHTML = `<tr><td colspan="7" class="empty-state">No monthly sales data for this filter.</td></tr>`;
+    } else {
+      monthlyBody.innerHTML = monthlyRows.map((m) => {
+        const margin = m.rev > 0 ? (m.profit / m.rev) * 100 : 0;
+        const prods = Array.from(m.prodMap.values())
+          .map((p) => `${formatQty(p.qty, p.unit)} ${p.name}`)
+          .join(" · ");
+        return `
+          <tr>
+            <td><strong>${escapeHtml(m.label)}</strong></td>
+            <td class="num">${m.saleIds.size}</td>
+            <td>${escapeHtml(prods || "—")}</td>
+            <td class="num">${formatINR(m.rev)}</td>
+            <td class="num">${formatINR(m.cost)}</td>
+            <td class="num ${m.profit >= 0 ? "profit-pos" : "profit-neg"}">${m.profit >= 0 ? "+" : ""}${formatINR(m.profit)}</td>
+            <td class="num">${margin.toFixed(1)}%</td>
+          </tr>
+        `;
+      }).join("");
+    }
 
-      return `
-        <tr>
-          <td><strong>${escapeHtml(p.name)}</strong><span class="sub-text">${escapeHtml(p.category)}</span></td>
-          <td class="num">${escapeHtml(formatQty(sum.totalBought, p.unit))}</td>
-          <td class="num">${escapeHtml(formatQty(qtySold, p.unit))}</td>
-          <td class="num"><strong>${escapeHtml(formatQty(sum.remaining, p.unit))}</strong></td>
-          <td class="num">${formatINR(rev)}</td>
-          <td class="num">${formatINR(cost)}</td>
-          <td class="num ${profit >= 0 ? "profit-pos" : "profit-neg"}">${profit >= 0 ? "+" : ""}${formatINR(profit)}</td>
-          <td class="num">${margin.toFixed(1)}%</td>
-        </tr>
-      `;
-    });
-
-    body.innerHTML = rows.join("");
+    // 3. Date-wise Sales & Products Table
+    const dailyRows = buildTimeReportBuckets("daily", filteredSaleItems, saleMap);
+    const dailyBody = $("dailyReportTableBody");
+    if (!dailyRows.length) {
+      dailyBody.innerHTML = `<tr><td colspan="7" class="empty-state">No date-wise sales data for this filter.</td></tr>`;
+    } else {
+      dailyBody.innerHTML = dailyRows.map((d) => {
+        const margin = d.rev > 0 ? (d.profit / d.rev) * 100 : 0;
+        const prods = Array.from(d.prodMap.values())
+          .map((p) => `${formatQty(p.qty, p.unit)} ${p.name}`)
+          .join(" · ");
+        return `
+          <tr>
+            <td><strong>${escapeHtml(d.key)}</strong><span class="sub-text">${escapeHtml(formatShortDate(d.key))}</span></td>
+            <td class="num">${d.saleIds.size}</td>
+            <td>${escapeHtml(prods || "—")}</td>
+            <td class="num">${formatINR(d.rev)}</td>
+            <td class="num">${formatINR(d.cost)}</td>
+            <td class="num ${d.profit >= 0 ? "profit-pos" : "profit-neg"}">${d.profit >= 0 ? "+" : ""}${formatINR(d.profit)}</td>
+            <td class="num">${margin.toFixed(1)}%</td>
+          </tr>
+        `;
+      }).join("");
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -1675,14 +1930,31 @@ create policy "Authenticated owner access" on public.sale_items for all to authe
   }
 
   function exportProfitCsv() {
-    const filteredSales = state.sales.filter((s) => isDateInPeriod(s.sale_date));
-    const saleIds = new Set(filteredSales.map((s) => s.id));
+    const { filteredSaleItems, saleMap } = getDashboardFilteredData();
+    const tab = state.reportTab || "product";
+
+    if (tab === "monthly" || tab === "daily") {
+      const buckets = buildTimeReportBuckets(tab, filteredSaleItems, saleMap);
+      const headers = [tab === "monthly" ? "Month" : "Date", "Bills", "Products Sold", "Sales Revenue", "Buy Cost", "Net Profit", "Margin %"];
+      const lines = [headers.map(toCsvCell).join(",")];
+      buckets.forEach((b) => {
+        const margin = b.rev > 0 ? ((b.profit / b.rev) * 100).toFixed(1) : "0.0";
+        const prods = Array.from(b.prodMap.values()).map((p) => `${formatQty(p.qty, p.unit)} ${p.name}`).join("; ");
+        lines.push([b.label, b.saleIds.size, prods, round2(b.rev), round2(b.cost), round2(b.profit), margin].map(toCsvCell).join(","));
+      });
+      downloadFile(`gorkha-${tab}-sales-report-${todayISO()}.csv`, lines.join("\n"), "text/csv;charset=utf-8;");
+      return;
+    }
+
     const headers = ["Product", "Unit", "Total Bought", "Sold Qty", "Stock Left", "Sales Revenue", "Buy Cost (COGS)", "Net Profit", "Margin %"];
     const lines = [headers.map(toCsvCell).join(",")];
+    const prodList = (state.dashProductId && state.dashProductId !== "all")
+      ? state.products.filter((p) => p.id === state.dashProductId)
+      : state.products;
 
-    state.products.forEach((p) => {
+    prodList.forEach((p) => {
       const sum = getProductStockSummary(p);
-      const pSales = state.saleItems.filter((si) => saleIds.has(si.sale_id) && si.product_id === p.id);
+      const pSales = filteredSaleItems.filter((si) => si.product_id === p.id);
       const sold = pSales.reduce((a, x) => a + (Number(x.qty_sold) || 0), 0);
       const rev = pSales.reduce((a, x) => a + (Number(x.line_revenue) || 0), 0);
       const cost = pSales.reduce((a, x) => a + (Number(x.line_cost) || 0), 0);
@@ -1728,8 +2000,14 @@ create policy "Authenticated owner access" on public.sale_items for all to authe
     }
   }
 
+  function daysAgoISO(daysAgo) {
+    const d = new Date();
+    d.setDate(d.getDate() - daysAgo);
+    return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  }
+
   async function loadSampleSittongData() {
-    if (!confirm("Add realistic Sittong sample farmers, products, and sales to explore the console?")) return;
+    if (!confirm("Add realistic Sittong sample farmers, products, and multi-month sales to explore the console?")) return;
     try {
       const f1 = await dbInsert("farmers", { name: "Pemba Sherpa", contact: "9832045120", village: "Upper Bara Sittong", notes: "Dalle Khorsani & citrus grower" });
       const f2 = await dbInsert("farmers", { name: "Bishnu Rai", contact: "9733188450", village: "Shelpu Khasmahal", notes: "Darjeeling orthodox tea & spices" });
@@ -1740,33 +2018,68 @@ create policy "Authenticated owner access" on public.sale_items for all to authe
       const p3 = await dbInsert("products", { name: "Artisanal Dalle Achar", category: "Pickles & Achar", unit: "jar", default_sell_price: 280, low_stock_alert: 6 });
       const p4 = await dbInsert("products", { name: "Cold-Pressed Mustard Oil", category: "Spices & Oils", unit: "L", default_sell_price: 260, low_stock_alert: 5 });
 
-      const today = todayISO();
+      const dToday = todayISO();
+      const dPrevMonth = daysAgoISO(34);
+      const dTwoMonthsAgo = daysAgoISO(64);
+
       const b1 = await dbInsert("inventory_batches", {
         product_id: p1.id, farmer_id: f1.id, farmer_name: f1.name, farmer_contact: f1.contact,
-        qty_bought: 25, qty_remaining: 18, buy_price_per_unit: 180, total_buy_cost: 4500,
-        payment_status: "paid", purchase_date: today, notes: "Grade-A bright red cherry chillies"
+        qty_bought: 30, qty_remaining: 15, buy_price_per_unit: 180, total_buy_cost: 5400,
+        payment_status: "paid", purchase_date: dTwoMonthsAgo, notes: "Grade-A bright red cherry chillies"
       });
       const b2 = await dbInsert("inventory_batches", {
         product_id: p2.id, farmer_id: f2.id, farmer_name: f2.name, farmer_contact: f2.contact,
-        qty_bought: 10, qty_remaining: 7.5, buy_price_per_unit: 520, total_buy_cost: 5200,
-        payment_status: "paid", purchase_date: today, notes: "Spring flush whole leaf"
+        qty_bought: 15, qty_remaining: 7.5, buy_price_per_unit: 520, total_buy_cost: 7800,
+        payment_status: "paid", purchase_date: dPrevMonth, notes: "Spring flush whole leaf"
       });
-      await dbInsert("inventory_batches", {
+      const b3 = await dbInsert("inventory_batches", {
         product_id: p3.id, farmer_id: f3.id, farmer_name: f3.name, farmer_contact: f3.contact,
-        qty_bought: 20, qty_remaining: 16, buy_price_per_unit: 145, total_buy_cost: 2900,
-        payment_status: "pending", purchase_date: today, notes: "250g glass jars"
+        qty_bought: 25, qty_remaining: 15, buy_price_per_unit: 145, total_buy_cost: 3625,
+        payment_status: "pending", purchase_date: dPrevMonth, notes: "250g glass jars"
       });
-      await dbInsert("inventory_batches", {
+      const b4 = await dbInsert("inventory_batches", {
         product_id: p4.id, farmer_id: f3.id, farmer_name: f3.name, farmer_contact: f3.contact,
-        qty_bought: 15, qty_remaining: 15, buy_price_per_unit: 175, total_buy_cost: 2625,
-        payment_status: "paid", purchase_date: today, notes: "Pure Kachi Ghani"
+        qty_bought: 20, qty_remaining: 14, buy_price_per_unit: 175, total_buy_cost: 3500,
+        payment_status: "paid", purchase_date: dToday, notes: "Pure Kachi Ghani"
       });
 
-      const s1 = await dbInsert("sales", {
-        bill_number: "GO-SAMPLE01", customer_name: "Ananya Sen", customer_contact: "9830011223",
+      // Sale 1 (2 months ago)
+      const s0 = await dbInsert("sales", {
+        bill_number: "GO-SAMPLE01", customer_name: "Rohan Thapa", customer_contact: "9831100998",
+        payment_mode: "Cash", payment_status: "paid",
+        total_revenue: 2560, total_cost: 1440, total_profit: 1120,
+        sale_date: dTwoMonthsAgo, notes: "Siliguri wholesale"
+      });
+      await dbInsert("sale_items", {
+        sale_id: s0.id, product_id: p1.id, product_name: p1.name, unit: p1.unit,
+        qty_sold: 8, sell_price_per_unit: 320, line_revenue: 2560, line_cost: 1440, line_profit: 1120,
+        batch_allocations: [{ batch_id: b1.id, qty: 8, unit_cost: 180, farmer_name: f1.name }]
+      });
+
+      // Sale 2 (Last month)
+      const sPrev = await dbInsert("sales", {
+        bill_number: "GO-SAMPLE02", customer_name: "Meera Rai", customer_contact: "9749012345",
         payment_mode: "UPI", payment_status: "paid",
-        total_revenue: 4615, total_cost: 2560, total_profit: 2055,
-        sale_date: today, notes: "Sample order from Kolkata"
+        total_revenue: 7550, total_cost: 4050, total_profit: 3500,
+        sale_date: dPrevMonth, notes: "Darjeeling festive order"
+      });
+      await dbInsert("sale_items", {
+        sale_id: sPrev.id, product_id: p2.id, product_name: p2.name, unit: p2.unit,
+        qty_sold: 5, sell_price_per_unit: 950, line_revenue: 4750, line_cost: 2600, line_profit: 2150,
+        batch_allocations: [{ batch_id: b2.id, qty: 5, unit_cost: 520, farmer_name: f2.name }]
+      });
+      await dbInsert("sale_items", {
+        sale_id: sPrev.id, product_id: p3.id, product_name: p3.name, unit: p3.unit,
+        qty_sold: 10, sell_price_per_unit: 280, line_revenue: 2800, line_cost: 1450, line_profit: 1350,
+        batch_allocations: [{ batch_id: b3.id, qty: 10, unit_cost: 145, farmer_name: f3.name }]
+      });
+
+      // Sale 3 (Today)
+      const s1 = await dbInsert("sales", {
+        bill_number: "GO-SAMPLE03", customer_name: "Ananya Sen", customer_contact: "9830011223",
+        payment_mode: "UPI", payment_status: "paid",
+        total_revenue: 6175, total_cost: 3610, total_profit: 2565,
+        sale_date: dToday, notes: "Sample order from Kolkata"
       });
       await dbInsert("sale_items", {
         sale_id: s1.id, product_id: p1.id, product_name: p1.name, unit: p1.unit,
@@ -1778,9 +2091,14 @@ create policy "Authenticated owner access" on public.sale_items for all to authe
         qty_sold: 2.5, sell_price_per_unit: 950, line_revenue: 2375, line_cost: 1300, line_profit: 1075,
         batch_allocations: [{ batch_id: b2.id, qty: 2.5, unit_cost: 520, farmer_name: f2.name }]
       });
+      await dbInsert("sale_items", {
+        sale_id: s1.id, product_id: p4.id, product_name: p4.name, unit: p4.unit,
+        qty_sold: 6, sell_price_per_unit: 260, line_revenue: 1560, line_cost: 1050, line_profit: 510,
+        batch_allocations: [{ batch_id: b4.id, qty: 6, unit_cost: 175, farmer_name: f3.name }]
+      });
 
       await loadAllData();
-      showToast("Sittong sample inventory & sales loaded!", "success");
+      showToast("Sittong sample inventory & multi-month sales loaded!", "success");
     } catch (err) {
       showToast("Could not load sample data: " + err.message, "error");
     }
@@ -1976,7 +2294,11 @@ create policy "Authenticated owner access" on public.sale_items for all to authe
       el.addEventListener("click", () => closeModal(el.getAttribute("data-close-modal")));
     });
 
-    // Dashboard Period Filter
+    // Dashboard Product, Period, Chart Mode & Report Tab Filters
+    $("dashProductFilter").addEventListener("change", () => {
+      state.dashProductId = $("dashProductFilter").value || "all";
+      renderDashboard();
+    });
     $("dashboardPeriodPills").addEventListener("click", (e) => {
       const pill = e.target.closest(".pill");
       if (!pill) return;
@@ -1989,6 +2311,22 @@ create policy "Authenticated owner access" on public.sale_items for all to authe
     $("applyCustomDateBtn").addEventListener("click", () => {
       state.dashDateFrom = $("dashDateFrom").value;
       state.dashDateTo = $("dashDateTo").value;
+      renderDashboard();
+    });
+    $("chartModeTabs").addEventListener("click", (e) => {
+      const tab = e.target.closest(".sub-tab");
+      if (!tab) return;
+      document.querySelectorAll("#chartModeTabs .sub-tab").forEach((t) => t.classList.remove("active"));
+      tab.classList.add("active");
+      state.chartMode = tab.getAttribute("data-chart-mode");
+      renderDashboard();
+    });
+    $("reportTabs").addEventListener("click", (e) => {
+      const tab = e.target.closest(".sub-tab");
+      if (!tab) return;
+      document.querySelectorAll("#reportTabs .sub-tab").forEach((t) => t.classList.remove("active"));
+      tab.classList.add("active");
+      state.reportTab = tab.getAttribute("data-report-tab");
       renderDashboard();
     });
 

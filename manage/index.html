@@ -193,6 +193,9 @@
             <h1>Profit &amp; Business Dashboard</h1>
           </div>
           <div class="page-actions">
+            <select id="dashProductFilter" class="filter-select dash-product-select" aria-label="Filter by product">
+              <option value="all">All Products</option>
+            </select>
             <div class="period-pills" id="dashboardPeriodPills">
               <button type="button" class="pill active" data-period="all">All Time</button>
               <button type="button" class="pill" data-period="month">This Month</button>
@@ -255,16 +258,24 @@
           <div class="panel chart-panel">
             <div class="panel-header">
               <div>
-                <h3>Revenue vs Cost &amp; Net Profit</h3>
-                <p class="panel-sub">Recent sales performance breakdown</p>
+                <h3 id="chartTitle">Sales &amp; Profit Graph</h3>
+                <p class="panel-sub" id="chartSubtitle">Monthly revenue, buying cost &amp; net profit breakdown</p>
               </div>
-              <div class="chart-legend">
-                <span><i class="dot dot-rev"></i> Revenue</span>
-                <span><i class="dot dot-cost"></i> Cost</span>
-                <span><i class="dot dot-profit"></i> Profit</span>
+              <div class="chart-controls-right">
+                <div class="sub-tabs chart-mode-tabs" id="chartModeTabs">
+                  <button type="button" class="sub-tab active" data-chart-mode="monthly">Monthly</button>
+                  <button type="button" class="sub-tab" data-chart-mode="daily">Date-wise</button>
+                  <button type="button" class="sub-tab" data-chart-mode="product">By Product</button>
+                </div>
+                <div class="chart-legend">
+                  <span><i class="dot dot-rev"></i> Revenue</span>
+                  <span><i class="dot dot-cost"></i> Cost</span>
+                  <span><i class="dot dot-profit"></i> Profit</span>
+                </div>
               </div>
             </div>
             <div id="profitChartContainer" class="profit-chart"></div>
+            <div id="chartHoverBar" class="chart-hover-bar">Hover or tap any bar to see exact rupee &amp; product breakdown.</div>
           </div>
 
           <div class="panel alerts-panel">
@@ -278,16 +289,25 @@
           </div>
         </div>
 
-        <!-- Product-Wise Profit Breakdown -->
+        <!-- Detailed Profit & Sales Reports (Product / Month-wise / Date-wise) -->
         <div class="panel">
           <div class="panel-header">
             <div>
-              <h3>Profit Breakdown by Product</h3>
-              <p class="panel-sub">Exact buying cost, revenue, remaining stock and net profit per item</p>
+              <h3>Detailed Sales &amp; Profit Reports</h3>
+              <p class="panel-sub">Inspect exact profit by product, by month, or date-by-date</p>
             </div>
-            <button type="button" id="exportProfitCsvBtn" class="btn btn-sm btn-outline">Export CSV</button>
+            <div class="report-header-actions">
+              <div class="sub-tabs" id="reportTabs">
+                <button type="button" class="sub-tab active" data-report-tab="product">By Product</button>
+                <button type="button" class="sub-tab" data-report-tab="monthly">Month-wise</button>
+                <button type="button" class="sub-tab" data-report-tab="daily">Date-wise</button>
+              </div>
+              <button type="button" id="exportProfitCsvBtn" class="btn btn-sm btn-outline">Export CSV</button>
+            </div>
           </div>
-          <div class="table-wrap">
+
+          <!-- Report Tab 1: By Product -->
+          <div id="reportPanelProduct" class="table-wrap">
             <table class="data-table">
               <thead>
                 <tr>
@@ -302,6 +322,42 @@
                 </tr>
               </thead>
               <tbody id="productProfitTableBody"></tbody>
+            </table>
+          </div>
+
+          <!-- Report Tab 2: Month-wise Sales & Products -->
+          <div id="reportPanelMonthly" class="table-wrap hidden">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Month</th>
+                  <th class="num">Bills</th>
+                  <th>Products Sold (Qty)</th>
+                  <th class="num">Sales Revenue</th>
+                  <th class="num">Buy Cost</th>
+                  <th class="num">Net Profit</th>
+                  <th class="num">Margin</th>
+                </tr>
+              </thead>
+              <tbody id="monthlyReportTableBody"></tbody>
+            </table>
+          </div>
+
+          <!-- Report Tab 3: Date-wise Sales & Products -->
+          <div id="reportPanelDaily" class="table-wrap hidden">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th class="num">Bills</th>
+                  <th>Products Sold (Qty)</th>
+                  <th class="num">Sales Revenue</th>
+                  <th class="num">Buy Cost</th>
+                  <th class="num">Net Profit</th>
+                  <th class="num">Margin</th>
+                </tr>
+              </thead>
+              <tbody id="dailyReportTableBody"></tbody>
             </table>
           </div>
         </div>
