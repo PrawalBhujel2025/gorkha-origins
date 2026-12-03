@@ -98,7 +98,8 @@ create policy "Authenticated owner access" on public.products for all to authent
 create policy "Authenticated owner access" on public.farmers for all to authenticated using (true) with check (true);
 create policy "Authenticated owner access" on public.inventory_batches for all to authenticated using (true) with check (true);
 create policy "Authenticated owner access" on public.sales for all to authenticated using (true) with check (true);
-create policy "Authenticated owner access" on public.sale_items for all to authenticated using (true) with check (true);`;
+create policy "Authenticated owner access" on public.sale_items for all to authenticated using (true) with check (true);
+create policy "Authenticated owner access" on public.print_jobs for all to authenticated using (true) with check (true);`;
 
   // =========================================================================
   // APPLICATION STATE
@@ -113,6 +114,7 @@ create policy "Authenticated owner access" on public.sale_items for all to authe
     batches: [],
     sales: [],
     saleItems: [],
+    printJobs: [],
     cart: [],
     activeView: "dashboard",
     invSubTab: "summary",
@@ -121,7 +123,14 @@ create policy "Authenticated owner access" on public.sale_items for all to authe
     chartMode: "monthly",
     reportTab: "product",
     dashDateFrom: "",
-    dashDateTo: ""
+    dashDateTo: "",
+    printPeriod: "all",
+    printTypeFilter: "all",
+    printChartMode: "daily",
+    printReportTab: "entries",
+    printDateFrom: "",
+    printDateTo: "",
+    pendingAttachment: { fileName: "", filePreview: "" }
   };
 
   // =========================================================================
@@ -308,11 +317,12 @@ create policy "Authenticated owner access" on public.sale_items for all to authe
           farmers: Array.isArray(parsed.farmers) ? parsed.farmers : [],
           batches: Array.isArray(parsed.batches) ? parsed.batches : [],
           sales: Array.isArray(parsed.sales) ? parsed.sales : [],
-          saleItems: Array.isArray(parsed.saleItems) ? parsed.saleItems : []
+          saleItems: Array.isArray(parsed.saleItems) ? parsed.saleItems : [],
+          printJobs: Array.isArray(parsed.printJobs) ? parsed.printJobs : []
         };
       }
     } catch (_) {}
-    return { products: [], farmers: [], batches: [], sales: [], saleItems: [] };
+    return { products: [], farmers: [], batches: [], sales: [], saleItems: [], printJobs: [] };
   }
 
   function writeLocalDB(db) {
@@ -386,7 +396,7 @@ create policy "Authenticated owner access" on public.sale_items for all to authe
     await loadAllData();
     const initialView = (window.location.hash || "").replace("#", "");
     switchView(
-      ["dashboard", "inventory", "sell", "sales", "farmers", "settings"].includes(initialView)
+      ["dashboard", "inventory", "sell", "sales", "farmers", "printing", "settings"].includes(initialView)
         ? initialView
         : "dashboard"
     );
@@ -398,12 +408,13 @@ create policy "Authenticated owner access" on public.sale_items for all to authe
 
   async function loadAllData() {
     if (state.mode === "cloud") {
-      const [pRes, fRes, bRes, sRes, siRes] = await Promise.all([
+      const [pRes, fRes, bRes, sRes, siRes, pjRes] = await Promise.all([
         state.supabase.from("products").select("*").order("name", { ascending: true }),
         state.supabase.from("farmers").select("*").order("name", { ascending: true }),
         state.supabase.from("inventory_batches").select("*").order("purchase_date", { ascending: false }).order("created_at", { ascending: false }),
         state.supabase.from("sales").select("*").order("sale_date", { ascending: false }).order("created_at", { ascending: false }),
-        state.supabase.from("sale_items").select("*").order("created_at", { ascending: true })
+        state.supabase.from("sale_items").select("*").order("created_at", { ascending: true }),
+        state.supabase.from("print_jobs").select("*").order("work_date", { ascending: false }).order("created_at", { ascending: false })
       ]);
 
       const err = pRes.error || fRes.error || bRes.error || sRes.error || siRes.error;
@@ -416,6 +427,7 @@ create policy "Authenticated owner access" on public.sale_items for all to authe
       state.batches = bRes.data || [];
       state.sales = sRes.data || [];
       state.saleItems = siRes.data || [];
+      state.printJobs = (!pjRes.error && pjRes.data) ? pjRes.data : [];
     } else {
       const db = readLocalDB();
       state.products = db.products.sort((a, b) => a.name.localeCompare(b.name));
@@ -423,8 +435,16 @@ create policy "Authenticated owner access" on public.sale_items for all to authe
       state.batches = db.batches.sort((a, b) => (b.purchase_date || "").localeCompare(a.purchase_date || "") || (b.created_at || "").localeCompare(a.created_at || ""));
       state.sales = db.sales.sort((a, b) => (b.sale_date || "").localeCompare(a.sale_date || "") || (b.created_at || "").localeCompare(a.created_at || ""));
       state.saleItems = db.saleItems;
+      state.printJobs = (db.printJobs || []).sort((a, b) => (b.work_date || "").localeCompare(a.work_date || "") || (b.created_at || "").localeCompare(a.created_at || ""));
     }
     renderAll();
+  }
+
+  function getLocalMapKey(table) {
+    if (table === "inventory_batches") return "batches";
+    if (table === "sale_items") return "saleItems";
+    if (table === "print_jobs") return "printJobs";
+    return table;
   }
 
   async function dbInsert(table, record) {
@@ -434,8 +454,9 @@ create policy "Authenticated owner access" on public.sale_items for all to authe
       return data;
     } else {
       const db = readLocalDB();
-      const mapKey = table === "inventory_batches" ? "batches" : table === "sale_items" ? "saleItems" : table;
+      const mapKey = getLocalMapKey(table);
       const item = { id: record.id || generateId(), created_at: record.created_at || new Date().toISOString(), ...record };
+      if (!Array.isArray(db[mapKey])) db[mapKey] = [];
       db[mapKey].push(item);
       writeLocalDB(db);
       return item;
@@ -449,8 +470,8 @@ create policy "Authenticated owner access" on public.sale_items for all to authe
       return data;
     } else {
       const db = readLocalDB();
-      const mapKey = table === "inventory_batches" ? "batches" : table === "sale_items" ? "saleItems" : table;
-      const idx = db[mapKey].findIndex((r) => r.id === id);
+      const mapKey = getLocalMapKey(table);
+      const idx = (db[mapKey] || []).findIndex((r) => r.id === id);
       if (idx === -1) throw new Error("Record not found");
       db[mapKey][idx] = { ...db[mapKey][idx], ...patch };
       writeLocalDB(db);
@@ -464,8 +485,8 @@ create policy "Authenticated owner access" on public.sale_items for all to authe
       if (error) throw new Error(error.message);
     } else {
       const db = readLocalDB();
-      const mapKey = table === "inventory_batches" ? "batches" : table === "sale_items" ? "saleItems" : table;
-      db[mapKey] = db[mapKey].filter((r) => r.id !== id);
+      const mapKey = getLocalMapKey(table);
+      db[mapKey] = (db[mapKey] || []).filter((r) => r.id !== id);
       if (table === "products") {
         db.batches = db.batches.filter((b) => b.product_id !== id);
       }
@@ -588,6 +609,7 @@ create policy "Authenticated owner access" on public.sale_items for all to authe
     renderBillCart();
     renderSalesHistory();
     renderFarmersDirectory();
+    renderPrintingSection();
     renderSettings();
   }
 
@@ -1696,13 +1718,466 @@ create policy "Authenticated owner access" on public.sale_items for all to authe
   }
 
   // -------------------------------------------------------------------------
-  // 6. SETTINGS, BACKUP & SAMPLE DATA
+  // 6. PRINTING & ONLINE FORM WORK (SEPARATE LEDGER, LIST & GRAPHS)
+  // -------------------------------------------------------------------------
+
+  function isDateInPrintPeriod(dateStr) {
+    if (!dateStr) return state.printPeriod === "all";
+    const today = todayISO();
+    if (state.printPeriod === "all") return true;
+    if (state.printPeriod === "today") return dateStr === today;
+    if (state.printPeriod === "week") {
+      const d = new Date();
+      d.setDate(d.getDate() - 6);
+      const from = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+      return dateStr >= from && dateStr <= today;
+    }
+    if (state.printPeriod === "month") {
+      return dateStr.slice(0, 7) === today.slice(0, 7);
+    }
+    if (state.printPeriod === "custom") {
+      if (state.printDateFrom && dateStr < state.printDateFrom) return false;
+      if (state.printDateTo && dateStr > state.printDateTo) return false;
+      return true;
+    }
+    return true;
+  }
+
+  function getFilteredPrintJobs() {
+    const search = ($("printSearchInput") ? $("printSearchInput").value : "").trim().toLowerCase();
+    const typeFilter = state.printTypeFilter || "all";
+    return (state.printJobs || []).filter((j) => {
+      if (!isDateInPrintPeriod(j.work_date)) return false;
+      if (typeFilter !== "all" && j.service_type !== typeFilter) return false;
+      if (search) {
+        const hay = `${j.work_date} ${j.service_type} ${j.work_title} ${j.customer_name} ${j.customer_contact} ${j.file_name} ${j.notes}`.toLowerCase();
+        if (!hay.includes(search)) return false;
+      }
+      return true;
+    });
+  }
+
+  function getServiceBadgeHtml(serviceType) {
+    if (serviceType === "Color Print") return `<span class="badge badge-color">Color Print</span>`;
+    if (serviceType === "B&W Print") return `<span class="badge badge-bw">B&amp;W Print</span>`;
+    if (serviceType === "Form Work") return `<span class="badge badge-form">Form Work</span>`;
+    if (serviceType === "Mixed / Combo") return `<span class="badge badge-combo">Mixed / Combo</span>`;
+    return `<span class="badge badge-neutral">${escapeHtml(serviceType)}</span>`;
+  }
+
+  function renderPrintingSection() {
+    if (!$("view-printing")) return;
+    const jobs = getFilteredPrintJobs();
+
+    const totalCharge = jobs.reduce((a, j) => a + (Number(j.charge_amount) || 0), 0);
+    const totalCost = jobs.reduce((a, j) => a + (Number(j.cost_amount) || 0), 0);
+    const totalProfit = jobs.reduce((a, j) => a + (Number(j.profit_amount) || 0), 0);
+    const margin = totalCharge > 0 ? (totalProfit / totalCharge) * 100 : 0;
+
+    const totalBw = jobs.reduce((a, j) => a + (Number(j.bw_pages) || 0), 0);
+    const totalColor = jobs.reduce((a, j) => a + (Number(j.color_pages) || 0), 0);
+    const formCount = jobs.filter((j) => j.service_type === "Form Work" || j.service_type === "Mixed / Combo").length;
+    const pendingDues = jobs
+      .filter((j) => j.payment_status === "pending")
+      .reduce((a, j) => a + (Number(j.charge_amount) || 0), 0);
+
+    $("printKpiRevenue").textContent = formatINR(totalCharge);
+    $("printKpiJobsCount").textContent = `${jobs.length} print / form entr${jobs.length === 1 ? "y" : "ies"}`;
+    $("printKpiCost").textContent = formatINR(totalCost);
+    $("printKpiPending").textContent = `Pending customer dues: ${formatINR(pendingDues)}`;
+    $("printKpiProfit").textContent = (totalProfit >= 0 ? "+" : "") + formatINR(totalProfit);
+    $("printKpiMargin").textContent = `${margin.toFixed(1)}% profit margin`;
+    $("printKpiVolume").textContent = `${totalBw + totalColor} pgs · ${formCount} forms`;
+    $("printKpiVolumeDetail").textContent = `${totalBw} B&W · ${totalColor} Color · ${formCount} Forms`;
+
+    renderPrintChart(jobs);
+    renderPrintTypeBreakdown(jobs);
+    renderPrintTables(jobs);
+  }
+
+  function renderPrintChart(jobs) {
+    const container = $("printChartContainer");
+    const hoverBar = $("printChartHoverBar");
+    const mode = state.printChartMode || "daily";
+
+    if (mode === "daily") {
+      $("printChartTitle").textContent = "Day-wise Print & Form Profit Graph";
+      $("printChartSubtitle").textContent = "Separate revenue, expense & net profit per day";
+    } else if (mode === "monthly") {
+      $("printChartTitle").textContent = "Month-wise Print & Form Profit Graph";
+      $("printChartSubtitle").textContent = "Separate revenue, expense & net profit per month";
+    } else {
+      $("printChartTitle").textContent = "Profit by Print / Form Type";
+      $("printChartSubtitle").textContent = "Compare Color Print, B&W Print & Online Form Work";
+    }
+
+    if (!jobs.length) {
+      container.innerHTML = `<div class="chart-empty">No print or form work entries yet. Click "+ Upload Print / Form Work" to log your first entry.</div>`;
+      if (hoverBar) hoverBar.innerHTML = "Add print / form work entries to see day-wise and monthly profit charts.";
+      return;
+    }
+
+    const map = new Map();
+    jobs.forEach((j) => {
+      const d = j.work_date || "Unknown";
+      const key = mode === "monthly" ? d.slice(0, 7) : mode === "daily" ? d : (j.service_type || "Other");
+      if (!map.has(key)) {
+        map.set(key, {
+          key,
+          label: mode === "monthly" ? formatMonthLabel(key) : mode === "daily" ? formatShortDate(key) : key,
+          fullLabel: mode === "monthly" ? formatMonthLabel(key) : key,
+          rev: 0,
+          cost: 0,
+          profit: 0,
+          bw: 0,
+          color: 0,
+          count: 0
+        });
+      }
+      const b = map.get(key);
+      b.rev += Number(j.charge_amount) || 0;
+      b.cost += Number(j.cost_amount) || 0;
+      b.profit += Number(j.profit_amount) || 0;
+      b.bw += Number(j.bw_pages) || 0;
+      b.color += Number(j.color_pages) || 0;
+      b.count += 1;
+    });
+
+    let entries = Array.from(map.values());
+    if (mode === "daily" || mode === "monthly") {
+      entries.sort((a, b) => a.key.localeCompare(b.key));
+      entries = entries.slice(-12);
+    } else {
+      entries.sort((a, b) => b.profit - a.profit);
+    }
+
+    const maxVal = Math.max(1, ...entries.map((g) => Math.max(g.rev, g.cost, Math.abs(g.profit))));
+    container.innerHTML = entries.map((g, idx) => {
+      const hRev = Math.max(4, Math.round((g.rev / maxVal) * 145));
+      const hCost = Math.max(4, Math.round((g.cost / maxVal) * 145));
+      const hProf = Math.max(4, Math.round((Math.abs(g.profit) / maxVal) * 145));
+      return `
+        <div class="chart-col" data-print-chart-idx="${idx}">
+          <div class="chart-top-val ${g.profit < 0 ? "is-loss" : ""}">${g.profit >= 0 ? "+" : ""}${escapeHtml(formatCompactRupee(g.profit))}</div>
+          <div class="chart-bars">
+            <div class="chart-bar bar-rev" style="height:${hRev}px"></div>
+            <div class="chart-bar bar-cost" style="height:${hCost}px"></div>
+            <div class="chart-bar ${g.profit >= 0 ? "bar-profit" : "bar-loss"}" style="height:${hProf}px"></div>
+          </div>
+          <div class="chart-label">${escapeHtml(g.label)}</div>
+        </div>
+      `;
+    }).join("");
+
+    const showDetails = (idx) => {
+      const g = entries[idx];
+      if (!g || !hoverBar) return;
+      container.querySelectorAll(".chart-col").forEach((c) => c.classList.remove("selected"));
+      const col = container.querySelector(`[data-print-chart-idx="${idx}"]`);
+      if (col) col.classList.add("selected");
+      const margin = g.rev > 0 ? ((g.profit / g.rev) * 100).toFixed(1) : "0.0";
+      hoverBar.innerHTML = `
+        <strong>${escapeHtml(g.fullLabel)}</strong>
+        <span>Jobs: <strong>${g.count}</strong></span>
+        <span>Charge: <strong>${formatINR(g.rev)}</strong></span>
+        <span>Cost: <strong>${formatINR(g.cost)}</strong></span>
+        <span class="${g.profit >= 0 ? "profit-pos" : "profit-neg"}">Net Profit: ${g.profit >= 0 ? "+" : ""}${formatINR(g.profit)} (${margin}%)</span>
+        <span class="sub-text" style="margin:0;">Pages: ${g.bw} B&amp;W · ${g.color} Color</span>
+      `;
+    };
+
+    container.querySelectorAll(".chart-col").forEach((col) => {
+      const idx = Number(col.getAttribute("data-print-chart-idx"));
+      col.addEventListener("mouseenter", () => showDetails(idx));
+      col.addEventListener("click", () => showDetails(idx));
+    });
+    if (entries.length) showDetails(entries.length - 1);
+  }
+
+  function renderPrintTypeBreakdown(jobs) {
+    const container = $("printTypeSummaryList");
+    if (!jobs.length) {
+      container.innerHTML = `<div class="empty-state">No print or form entries in this period.</div>`;
+      return;
+    }
+
+    const types = ["Form Work", "Color Print", "B&W Print", "Mixed / Combo", "Scan / Lamination"];
+    const rows = types.map((t) => {
+      const subset = jobs.filter((j) => j.service_type === t);
+      if (!subset.length) return null;
+      const rev = subset.reduce((a, j) => a + (Number(j.charge_amount) || 0), 0);
+      const prof = subset.reduce((a, j) => a + (Number(j.profit_amount) || 0), 0);
+      const bw = subset.reduce((a, j) => a + (Number(j.bw_pages) || 0), 0);
+      const clr = subset.reduce((a, j) => a + (Number(j.color_pages) || 0), 0);
+      return `
+        <div class="type-breakdown-card">
+          <div>
+            <strong>${escapeHtml(t)} (${subset.length})</strong>
+            <small>${bw} B&amp;W · ${clr} Color pgs</small>
+          </div>
+          <div class="type-breakdown-right">
+            <strong class="tabular">${formatINR(rev)}</strong>
+            <span class="sub-text ${prof >= 0 ? "profit-pos" : "profit-neg"}">Profit ${prof >= 0 ? "+" : ""}${formatINR(prof)}</span>
+          </div>
+        </div>
+      `;
+    }).filter(Boolean);
+
+    container.innerHTML = rows.join("") || `<div class="empty-state">No entries.</div>`;
+  }
+
+  function buildPrintTimeBuckets(mode, jobs) {
+    const map = new Map();
+    jobs.forEach((j) => {
+      const d = j.work_date || "Unknown";
+      const key = mode === "monthly" ? d.slice(0, 7) : d;
+      if (!map.has(key)) {
+        map.set(key, {
+          key,
+          label: mode === "monthly" ? formatMonthLabel(key) : key,
+          count: 0,
+          bw: 0,
+          color: 0,
+          forms: 0,
+          rev: 0,
+          cost: 0,
+          profit: 0
+        });
+      }
+      const b = map.get(key);
+      b.count += 1;
+      b.bw += Number(j.bw_pages) || 0;
+      b.color += Number(j.color_pages) || 0;
+      if (j.service_type === "Form Work" || j.service_type === "Mixed / Combo") b.forms += 1;
+      b.rev += Number(j.charge_amount) || 0;
+      b.cost += Number(j.cost_amount) || 0;
+      b.profit += Number(j.profit_amount) || 0;
+    });
+    return Array.from(map.values()).sort((a, b) => b.key.localeCompare(a.key));
+  }
+
+  function renderPrintTables(jobs) {
+    const tab = state.printReportTab || "entries";
+    $("printPanelEntries").classList.toggle("hidden", tab !== "entries");
+    $("printPanelDaily").classList.toggle("hidden", tab !== "daily");
+    $("printPanelMonthly").classList.toggle("hidden", tab !== "monthly");
+
+    // 1. All Entries Table
+    const entriesBody = $("printEntriesBody");
+    if (!jobs.length) {
+      entriesBody.innerHTML = `<tr><td colspan="10" class="empty-state">No print or form work recorded yet. Click "+ Upload Print / Form Work" to add your daily entries.</td></tr>`;
+    } else {
+      entriesBody.innerHTML = jobs.map((j) => {
+        const prof = Number(j.profit_amount) || 0;
+        const payBadge = j.payment_status === "paid"
+          ? `<button type="button" class="badge badge-green badge-clickable" data-toggle-print-pay="${escapeHtml(j.id)}">${escapeHtml(j.payment_mode || "Cash")} · Paid</button>`
+          : `<button type="button" class="badge badge-amber badge-clickable" data-toggle-print-pay="${escapeHtml(j.id)}">Pending</button>`;
+        const fileChip = j.file_name
+          ? `<button type="button" class="attach-chip" data-view-print-file="${escapeHtml(j.id)}">📎 ${escapeHtml(j.file_name)}</button>`
+          : "";
+        return `
+          <tr>
+            <td>${escapeHtml(j.work_date)}</td>
+            <td>${getServiceBadgeHtml(j.service_type)}</td>
+            <td>
+              <strong>${escapeHtml(j.work_title)}</strong>
+              ${j.notes ? `<span class="sub-text">${escapeHtml(j.notes)}</span>` : ""}
+              ${fileChip}
+            </td>
+            <td class="num">${Number(j.bw_pages) || 0} B&amp;W · ${Number(j.color_pages) || 0} Color</td>
+            <td><strong>${escapeHtml(j.customer_name || "Walk-in")}</strong>${j.customer_contact ? `<span class="sub-text">${escapeHtml(j.customer_contact)}</span>` : ""}</td>
+            <td class="num">${formatINR(j.charge_amount)}</td>
+            <td class="num">${formatINR(j.cost_amount)}</td>
+            <td class="num ${prof >= 0 ? "profit-pos" : "profit-neg"}">${prof >= 0 ? "+" : ""}${formatINR(prof)}</td>
+            <td>${payBadge}</td>
+            <td class="actions-col">
+              <div class="row-actions">
+                <button type="button" class="btn btn-sm btn-outline" data-edit-print="${escapeHtml(j.id)}">Edit</button>
+                <button type="button" class="btn btn-sm btn-danger" data-delete-print="${escapeHtml(j.id)}">Del</button>
+              </div>
+            </td>
+          </tr>
+        `;
+      }).join("");
+    }
+
+    // 2. Day-wise Summary
+    const dailyRows = buildPrintTimeBuckets("daily", jobs);
+    const dailyBody = $("printDailyBody");
+    dailyBody.innerHTML = !dailyRows.length
+      ? `<tr><td colspan="9" class="empty-state">No day-wise print records.</td></tr>`
+      : dailyRows.map((d) => {
+          const margin = d.rev > 0 ? (d.profit / d.rev) * 100 : 0;
+          return `
+            <tr>
+              <td><strong>${escapeHtml(d.key)}</strong><span class="sub-text">${escapeHtml(formatShortDate(d.key))}</span></td>
+              <td class="num">${d.count}</td>
+              <td class="num">${d.bw}</td>
+              <td class="num">${d.color}</td>
+              <td class="num">${d.forms}</td>
+              <td class="num">${formatINR(d.rev)}</td>
+              <td class="num">${formatINR(d.cost)}</td>
+              <td class="num ${d.profit >= 0 ? "profit-pos" : "profit-neg"}">${d.profit >= 0 ? "+" : ""}${formatINR(d.profit)}</td>
+              <td class="num">${margin.toFixed(1)}%</td>
+            </tr>
+          `;
+        }).join("");
+
+    // 3. Month-wise Summary
+    const monthlyRows = buildPrintTimeBuckets("monthly", jobs);
+    const monthlyBody = $("printMonthlyBody");
+    monthlyBody.innerHTML = !monthlyRows.length
+      ? `<tr><td colspan="9" class="empty-state">No monthly print records.</td></tr>`
+      : monthlyRows.map((m) => {
+          const margin = m.rev > 0 ? (m.profit / m.rev) * 100 : 0;
+          return `
+            <tr>
+              <td><strong>${escapeHtml(m.label)}</strong></td>
+              <td class="num">${m.count}</td>
+              <td class="num">${m.bw}</td>
+              <td class="num">${m.color}</td>
+              <td class="num">${m.forms}</td>
+              <td class="num">${formatINR(m.rev)}</td>
+              <td class="num">${formatINR(m.cost)}</td>
+              <td class="num ${m.profit >= 0 ? "profit-pos" : "profit-neg"}">${m.profit >= 0 ? "+" : ""}${formatINR(m.profit)}</td>
+              <td class="num">${margin.toFixed(1)}%</td>
+            </tr>
+          `;
+        }).join("");
+  }
+
+  function openPrintJobModal(editId = "") {
+    const form = $("printJobForm");
+    form.reset();
+    $("printJobEditId").value = "";
+    $("pjDate").value = todayISO();
+    $("pjBwPages").value = "0";
+    $("pjColorPages").value = "0";
+    $("pjCost").value = "0";
+    state.pendingAttachment = { fileName: "", filePreview: "" };
+    $("pjFileStatus").textContent = "Optional: attach print screenshot, photo or PDF reference.";
+
+    if (editId) {
+      const job = state.printJobs.find((j) => j.id === editId);
+      if (job) {
+        $("printJobModalTitle").textContent = "Edit Print / Form Work";
+        $("printJobEditId").value = job.id;
+        $("pjDate").value = job.work_date || todayISO();
+        $("pjServiceType").value = job.service_type || "Form Work";
+        $("pjPaymentMode").value = job.payment_status === "pending" ? "Pending" : (job.payment_mode || "Cash");
+        $("pjTitle").value = job.work_title || "";
+        $("pjBwPages").value = job.bw_pages || 0;
+        $("pjColorPages").value = job.color_pages || 0;
+        $("pjCharge").value = job.charge_amount || 0;
+        $("pjCost").value = job.cost_amount || 0;
+        $("pjCustomerName").value = job.customer_name || "";
+        $("pjCustomerContact").value = job.customer_contact || "";
+        $("pjNotes").value = job.notes || "";
+        state.pendingAttachment = {
+          fileName: job.file_name || "",
+          filePreview: job.file_preview || ""
+        };
+        if (job.file_name) {
+          $("pjFileStatus").textContent = `Attached: ${job.file_name} (choose new file to replace)`;
+        }
+      }
+    } else {
+      $("printJobModalTitle").textContent = "Upload Print / Form Work";
+    }
+    updatePjLiveProfit();
+    openModal("printJobModal");
+  }
+
+  function updatePjLiveProfit() {
+    const charge = Number($("pjCharge").value) || 0;
+    const cost = Number($("pjCost").value) || 0;
+    const profit = round2(charge - cost);
+    $("pjLiveProfitVal").textContent = `${profit >= 0 ? "+" : ""}${formatINR(profit)}`;
+    $("pjLiveProfitStrip").classList.toggle("is-loss", profit < 0);
+  }
+
+  function compressImageToDataUrl(file) {
+    return new Promise((resolve) => {
+      if (!file.type.startsWith("image/") || typeof FileReader === "undefined") {
+        resolve("");
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof Image === "undefined") {
+          resolve("");
+          return;
+        }
+        const img = new Image();
+        img.onload = () => {
+          const maxDim = 720;
+          let w = img.width;
+          let h = img.height;
+          if (w > maxDim || h > maxDim) {
+            if (w > h) { h = Math.round((h * maxDim) / w); w = maxDim; }
+            else { w = Math.round((w * maxDim) / h); h = maxDim; }
+          }
+          const canvas = document.createElement("canvas");
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext("2d");
+          ctx.drawImage(img, 0, 0, w, h);
+          resolve(canvas.toDataURL("image/jpeg", 0.72));
+        };
+        img.onerror = () => resolve("");
+        img.src = reader.result;
+      };
+      reader.onerror = () => resolve("");
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function exportPrintCsv() {
+    const jobs = getFilteredPrintJobs();
+    const tab = state.printReportTab || "entries";
+    if (tab === "daily" || tab === "monthly") {
+      const rows = buildPrintTimeBuckets(tab, jobs);
+      const headers = [tab === "monthly" ? "Month" : "Date", "Jobs", "B&W Pages", "Color Pages", "Forms Done", "Total Charge", "Expense", "Net Profit", "Margin %"];
+      const lines = [headers.map(toCsvCell).join(",")];
+      rows.forEach((r) => {
+        const margin = r.rev > 0 ? ((r.profit / r.rev) * 100).toFixed(1) : "0.0";
+        lines.push([r.label, r.count, r.bw, r.color, r.forms, round2(r.rev), round2(r.cost), round2(r.profit), margin].map(toCsvCell).join(","));
+      });
+      downloadFile(`gorkha-print-${tab}-profit-${todayISO()}.csv`, lines.join("\n"), "text/csv;charset=utf-8;");
+      return;
+    }
+
+    const headers = ["Date", "Service Type", "Work / Form Details", "B&W Pages", "Color Pages", "Customer", "Phone", "Charge", "Expense", "Net Profit", "Payment", "Status", "Attached File", "Notes"];
+    const lines = [headers.map(toCsvCell).join(",")];
+    jobs.forEach((j) => {
+      lines.push([
+        j.work_date,
+        j.service_type,
+        j.work_title,
+        j.bw_pages,
+        j.color_pages,
+        j.customer_name,
+        j.customer_contact,
+        j.charge_amount,
+        j.cost_amount,
+        j.profit_amount,
+        j.payment_mode,
+        j.payment_status,
+        j.file_name,
+        j.notes
+      ].map(toCsvCell).join(","));
+    });
+    downloadFile(`gorkha-print-work-ledger-${todayISO()}.csv`, lines.join("\n"), "text/csv;charset=utf-8;");
+  }
+
+  // -------------------------------------------------------------------------
+  // 7. SETTINGS, BACKUP & SAMPLE DATA
   // -------------------------------------------------------------------------
 
   function renderSettings() {
     const cfg = getCloudConfig();
     if (state.mode === "cloud") {
-      $("settingsSyncDesc").textContent = "Your console is connected to Supabase Cloud Database. All inventory, farmer records, and sales sync automatically across devices.";
+      $("settingsSyncDesc").textContent = "Your console is connected to Supabase Cloud Database. All inventory, farmer records, sales, and print work sync automatically across devices.";
       $("settingsSupabaseBox").innerHTML = `
         <strong>Project URL:</strong> <code>${escapeHtml(cfg.url)}</code><br>
         <strong>Config Source:</strong> ${cfg.isFromFile ? "<code>manage/config.js</code> (Permanent for all devices)" : "Browser temporary override (remember to paste into <code>manage/config.js</code>)"}
@@ -1713,7 +2188,7 @@ create policy "Authenticated owner access" on public.sale_items for all to authe
       $("settingsSyncDesc").textContent = "Currently running in Local Device Mode (saved in this browser). Connect Supabase anytime for multi-device phone + laptop sync.";
       $("settingsSupabaseBox").innerHTML = `
         <strong>Mode:</strong> Local Browser Storage<br>
-        <strong>Records Stored:</strong> ${state.products.length} products · ${state.batches.length} purchases · ${state.sales.length} sales
+        <strong>Records Stored:</strong> ${state.products.length} products · ${state.batches.length} purchases · ${state.sales.length} sales · ${state.printJobs.length} print jobs
       `;
       $("disconnectCloudOverrideBtn").classList.add("hidden");
       $("clearAllLocalBtn").classList.remove("hidden");
@@ -2035,10 +2510,11 @@ create policy "Authenticated owner access" on public.sale_items for all to authe
           farmers: data.farmers || [],
           batches: data.batches || [],
           sales: data.sales || [],
-          saleItems: data.saleItems || []
+          saleItems: data.saleItems || [],
+          printJobs: data.printJobs || []
         });
       } else {
-        if (!confirm(`Import ${data.products.length} products, ${data.batches.length} batches, and ${(data.sales || []).length} sales into your Supabase Cloud Database?`)) {
+        if (!confirm(`Import ${data.products.length} products, ${data.batches.length} batches, ${(data.sales || []).length} sales, and ${(data.printJobs || []).length} print jobs into your Supabase Cloud Database?`)) {
           return;
         }
         // Upsert sequentially keeping UUIDs so references remain intact
@@ -2047,6 +2523,7 @@ create policy "Authenticated owner access" on public.sale_items for all to authe
         if (data.batches.length) await state.supabase.from("inventory_batches").upsert(data.batches);
         if (data.sales && data.sales.length) await state.supabase.from("sales").upsert(data.sales);
         if (data.saleItems && data.saleItems.length) await state.supabase.from("sale_items").upsert(data.saleItems);
+        if (data.printJobs && data.printJobs.length) await state.supabase.from("print_jobs").upsert(data.printJobs);
       }
       await loadAllData();
       showToast("Backup restored successfully!", "success");
@@ -2150,6 +2627,26 @@ create policy "Authenticated owner access" on public.sale_items for all to authe
         sale_id: s1.id, product_id: p4.id, product_name: p4.name, unit: p4.unit,
         qty_sold: 6, sell_price_per_unit: 260, line_revenue: 1560, line_cost: 1050, line_profit: 510,
         batch_allocations: [{ batch_id: b4.id, qty: 6, unit_cost: 175, farmer_name: f3.name }]
+      });
+
+      // Sample Print & Online Form Work entries across dates
+      await dbInsert("print_jobs", {
+        work_date: dPrevMonth, service_type: "Form Work", work_title: "WB Scholarship Form + 4 Color Prints",
+        bw_pages: 6, color_pages: 4, customer_name: "Subham Chettri", customer_contact: "9832110044",
+        charge_amount: 180, cost_amount: 25, profit_amount: 155,
+        payment_mode: "UPI", payment_status: "paid", file_name: "", file_preview: "", notes: "SVMCM Renewal"
+      });
+      await dbInsert("print_jobs", {
+        work_date: dToday, service_type: "Color Print", work_title: "Passport Size Photos & Aadhaar Color Print",
+        bw_pages: 0, color_pages: 8, customer_name: "Nima Lepcha", customer_contact: "9734099881",
+        charge_amount: 160, cost_amount: 32, profit_amount: 128,
+        payment_mode: "Cash", payment_status: "paid", file_name: "", file_preview: "", notes: "Glossy A4"
+      });
+      await dbInsert("print_jobs", {
+        work_date: dToday, service_type: "B&W Print", work_title: "College Notes Xerox (45 Pages)",
+        bw_pages: 45, color_pages: 0, customer_name: "Priya Tamang", customer_contact: "",
+        charge_amount: 90, cost_amount: 22, profit_amount: 68,
+        payment_mode: "Cash", payment_status: "paid", file_name: "", file_preview: "", notes: "Double-sided"
       });
 
       await loadAllData();
@@ -2654,6 +3151,143 @@ create policy "Authenticated owner access" on public.sale_items for all to authe
         $("farmerNotesInput").value = f.notes || "";
         $("farmerModalTitle").textContent = "Edit Farmer Profile";
         openModal("farmerModal");
+        return;
+      }
+
+      const togglePrintPay = e.target.closest("[data-toggle-print-pay]");
+      if (togglePrintPay) {
+        const pid = togglePrintPay.getAttribute("data-toggle-print-pay");
+        const job = state.printJobs.find((j) => j.id === pid);
+        if (!job) return;
+        const nextStatus = job.payment_status === "paid" ? "pending" : "paid";
+        const patch = { payment_status: nextStatus };
+        if (nextStatus === "paid" && job.payment_mode === "Pending") patch.payment_mode = "Cash";
+        await dbUpdate("print_jobs", pid, patch);
+        await loadAllData();
+        showToast(`Print job payment marked as ${nextStatus.toUpperCase()}.`, "success");
+        return;
+      }
+
+      const editPrintBtn = e.target.closest("[data-edit-print]");
+      if (editPrintBtn) {
+        openPrintJobModal(editPrintBtn.getAttribute("data-edit-print"));
+        return;
+      }
+
+      const delPrintBtn = e.target.closest("[data-delete-print]");
+      if (delPrintBtn) {
+        const pid = delPrintBtn.getAttribute("data-delete-print");
+        if (!confirm("Delete this print / form work entry?")) return;
+        try {
+          await dbDelete("print_jobs", pid);
+          await loadAllData();
+          showToast("Print work entry deleted.", "success");
+        } catch (err) {
+          showToast("Delete failed: " + err.message, "error");
+        }
+        return;
+      }
+
+      const viewPrintFileBtn = e.target.closest("[data-view-print-file]");
+      if (viewPrintFileBtn) {
+        const job = state.printJobs.find((j) => j.id === viewPrintFileBtn.getAttribute("data-view-print-file"));
+        if (!job) return;
+        $("attachModalTitle").textContent = job.file_name || "Attached Print File";
+        $("attachModalBody").innerHTML = job.file_preview
+          ? `<img src="${escapeHtml(job.file_preview)}" alt="Uploaded print preview" style="max-width:100%;max-height:65vh;border-radius:8px;border:1px solid #e2ddd0;">
+             <p class="sub-text" style="margin-top:10px;">${escapeHtml(job.work_title)} · ${escapeHtml(job.work_date)}</p>`
+          : `<p><strong>File Name:</strong> ${escapeHtml(job.file_name)}</p>
+             <p class="sub-text">Document/PDF file attached as reference for <strong>${escapeHtml(job.work_title)}</strong> on ${escapeHtml(job.work_date)}.</p>`;
+        openModal("attachmentModal");
+      }
+    });
+
+    // Print & Form Work Controls
+    $("openAddPrintJobBtn").addEventListener("click", () => openPrintJobModal());
+    $("exportPrintCsvBtn").addEventListener("click", exportPrintCsv);
+    $("printTypeFilter").addEventListener("change", () => {
+      state.printTypeFilter = $("printTypeFilter").value || "all";
+      renderPrintingSection();
+    });
+    $("printSearchInput").addEventListener("input", renderPrintingSection);
+    $("printPeriodPills").addEventListener("click", (e) => {
+      const pill = e.target.closest(".pill");
+      if (!pill) return;
+      document.querySelectorAll("#printPeriodPills .pill").forEach((p) => p.classList.remove("active"));
+      pill.classList.add("active");
+      state.printPeriod = pill.getAttribute("data-print-period");
+      $("printCustomDateFilter").classList.toggle("hidden", state.printPeriod !== "custom");
+      if (state.printPeriod !== "custom") renderPrintingSection();
+    });
+    $("applyPrintCustomDateBtn").addEventListener("click", () => {
+      state.printDateFrom = $("printDateFrom").value;
+      state.printDateTo = $("printDateTo").value;
+      renderPrintingSection();
+    });
+    $("printChartModeTabs").addEventListener("click", (e) => {
+      const tab = e.target.closest(".sub-tab");
+      if (!tab) return;
+      document.querySelectorAll("#printChartModeTabs .sub-tab").forEach((t) => t.classList.remove("active"));
+      tab.classList.add("active");
+      state.printChartMode = tab.getAttribute("data-print-chart");
+      renderPrintingSection();
+    });
+    $("printReportTabs").addEventListener("click", (e) => {
+      const tab = e.target.closest(".sub-tab");
+      if (!tab) return;
+      document.querySelectorAll("#printReportTabs .sub-tab").forEach((t) => t.classList.remove("active"));
+      tab.classList.add("active");
+      state.printReportTab = tab.getAttribute("data-print-tab");
+      renderPrintingSection();
+    });
+    $("pjCharge").addEventListener("input", updatePjLiveProfit);
+    $("pjCost").addEventListener("input", updatePjLiveProfit);
+    $("pjFileUpload").addEventListener("change", async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const preview = await compressImageToDataUrl(file);
+      state.pendingAttachment = { fileName: file.name, filePreview: preview };
+      $("pjFileStatus").textContent = `Ready: ${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB)`;
+    });
+    $("printJobForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const editId = $("printJobEditId").value;
+      const paymentMode = $("pjPaymentMode").value || "Cash";
+      const charge = round2(Number($("pjCharge").value) || 0);
+      const cost = round2(Number($("pjCost").value) || 0);
+      const payload = {
+        work_date: $("pjDate").value || todayISO(),
+        service_type: $("pjServiceType").value || "Form Work",
+        work_title: $("pjTitle").value.trim(),
+        bw_pages: Math.max(0, parseInt($("pjBwPages").value, 10) || 0),
+        color_pages: Math.max(0, parseInt($("pjColorPages").value, 10) || 0),
+        customer_name: $("pjCustomerName").value.trim() || "Walk-in Customer",
+        customer_contact: $("pjCustomerContact").value.trim(),
+        charge_amount: charge,
+        cost_amount: cost,
+        profit_amount: round2(charge - cost),
+        payment_mode: paymentMode,
+        payment_status: paymentMode === "Pending" ? "pending" : "paid",
+        file_name: state.pendingAttachment.fileName || "",
+        file_preview: state.pendingAttachment.filePreview || "",
+        notes: $("pjNotes").value.trim()
+      };
+      if (!payload.work_title) {
+        showToast("Please describe the print or form work.", "error");
+        return;
+      }
+      try {
+        if (editId) {
+          await dbUpdate("print_jobs", editId, payload);
+          showToast("Print / form work updated!", "success");
+        } else {
+          await dbInsert("print_jobs", payload);
+          showToast(`Saved print work! Net Profit: ${formatINR(payload.profit_amount)}`, "success");
+        }
+        closeModal("printJobModal");
+        await loadAllData();
+      } catch (err) {
+        showToast("Could not save print work: " + err.message, "error");
       }
     });
 
@@ -2669,7 +3303,8 @@ create policy "Authenticated owner access" on public.sale_items for all to authe
         farmers: state.farmers,
         batches: state.batches,
         sales: state.sales,
-        saleItems: state.saleItems
+        saleItems: state.saleItems,
+        printJobs: state.printJobs
       };
       downloadFile(`gorkha-origins-backup-${todayISO()}.json`, JSON.stringify(payload, null, 2), "application/json");
       showToast("Full backup JSON downloaded.", "success");
@@ -2685,8 +3320,8 @@ create policy "Authenticated owner access" on public.sale_items for all to authe
     $("loadSampleDataBtn").addEventListener("click", loadSampleSittongData);
 
     $("clearAllLocalBtn").addEventListener("click", async () => {
-      if (!confirm("Delete ALL local inventory, farmer, and sales records from this browser?")) return;
-      writeLocalDB({ products: [], farmers: [], batches: [], sales: [], saleItems: [] });
+      if (!confirm("Delete ALL local inventory, farmer, sales, and print records from this browser?")) return;
+      writeLocalDB({ products: [], farmers: [], batches: [], sales: [], saleItems: [], printJobs: [] });
       state.cart = [];
       await loadAllData();
       showToast("Local data cleared.", "info");

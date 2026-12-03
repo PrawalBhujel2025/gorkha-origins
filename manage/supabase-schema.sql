@@ -77,12 +77,34 @@ create table if not exists public.sale_items (
   created_at timestamptz not null default now()
 );
 
+-- 6. Printing, Xerox & Online Form Work Log (Separate Profit Stream)
+create table if not exists public.print_jobs (
+  id uuid primary key default gen_random_uuid(),
+  work_date date not null default current_date,
+  service_type text not null default 'Form Work',
+  work_title text not null,
+  bw_pages integer not null default 0 check (bw_pages >= 0),
+  color_pages integer not null default 0 check (color_pages >= 0),
+  customer_name text not null default 'Walk-in Customer',
+  customer_contact text not null default '',
+  charge_amount numeric(12,2) not null default 0 check (charge_amount >= 0),
+  cost_amount numeric(12,2) not null default 0 check (cost_amount >= 0),
+  profit_amount numeric(12,2) not null default 0,
+  payment_mode text not null default 'Cash',
+  payment_status text not null default 'paid' check (payment_status in ('paid', 'pending')),
+  file_name text not null default '',
+  file_preview text not null default '',
+  notes text not null default '',
+  created_at timestamptz not null default now()
+);
+
 -- Helpful Indexes
 create index if not exists idx_batches_product on public.inventory_batches(product_id);
 create index if not exists idx_batches_farmer on public.inventory_batches(farmer_id);
 create index if not exists idx_batches_date on public.inventory_batches(purchase_date desc);
 create index if not exists idx_sales_date on public.sales(sale_date desc);
 create index if not exists idx_sale_items_sale on public.sale_items(sale_id);
+create index if not exists idx_print_jobs_date on public.print_jobs(work_date desc);
 
 -- Enable Row Level Security (RLS) on all tables
 alter table public.products enable row level security;
@@ -90,6 +112,7 @@ alter table public.farmers enable row level security;
 alter table public.inventory_batches enable row level security;
 alter table public.sales enable row level security;
 alter table public.sale_items enable row level security;
+alter table public.print_jobs enable row level security;
 
 -- Drop existing policies if re-running script
 drop policy if exists "Authenticated owner access" on public.products;
@@ -97,6 +120,7 @@ drop policy if exists "Authenticated owner access" on public.farmers;
 drop policy if exists "Authenticated owner access" on public.inventory_batches;
 drop policy if exists "Authenticated owner access" on public.sales;
 drop policy if exists "Authenticated owner access" on public.sale_items;
+drop policy if exists "Authenticated owner access" on public.print_jobs;
 
 -- Only signed-in users can read or modify records
 create policy "Authenticated owner access" on public.products
@@ -112,4 +136,7 @@ create policy "Authenticated owner access" on public.sales
   for all to authenticated using (true) with check (true);
 
 create policy "Authenticated owner access" on public.sale_items
+  for all to authenticated using (true) with check (true);
+
+create policy "Authenticated owner access" on public.print_jobs
   for all to authenticated using (true) with check (true);

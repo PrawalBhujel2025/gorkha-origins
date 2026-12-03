@@ -11,9 +11,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=Playfair+Display:ital,wght@0,500;0,600;0,700;1,500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="manage.css?v=3">
+  <link rel="stylesheet" href="manage.css?v=4">
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="config.js?v=3"></script>
+  <script src="config.js?v=4"></script>
 </head>
 <body>
 
@@ -136,6 +136,10 @@
         <button type="button" class="nav-item" data-view="farmers">
           <span class="nav-icon">🌾</span>
           <span>Farmers Directory</span>
+        </button>
+        <button type="button" class="nav-item" data-view="printing">
+          <span class="nav-icon">🖨️</span>
+          <span>Print &amp; Form Work</span>
         </button>
         <button type="button" class="nav-item" data-view="settings">
           <span class="nav-icon">⚙️</span>
@@ -662,7 +666,198 @@
       </section>
 
       <!-- ================================================================ -->
-      <!-- VIEW 6: SETTINGS, CLOUD SYNC & BACKUP                            -->
+      <!-- VIEW 6: PRINTING & ONLINE FORM WORK (SEPARATE PROFIT STREAM)     -->
+      <!-- ================================================================ -->
+      <section id="view-printing" class="console-view">
+        <div class="page-header">
+          <div>
+            <span class="page-eyebrow">CYBER &amp; PRINT SERVICES (SEPARATE LEDGER)</span>
+            <h1>Printing, Color / B&amp;W &amp; Form Work</h1>
+          </div>
+          <div class="page-actions">
+            <select id="printTypeFilter" class="filter-select dash-product-select" aria-label="Filter work type">
+              <option value="all">All Work Types</option>
+              <option value="Form Work">Online Form Work</option>
+              <option value="Color Print">Color Print</option>
+              <option value="B&W Print">B&amp;W Print / Xerox</option>
+              <option value="Mixed / Combo">Mixed (Form + Print)</option>
+              <option value="Scan / Lamination">Scan / Lamination</option>
+            </select>
+            <div class="period-pills" id="printPeriodPills">
+              <button type="button" class="pill active" data-print-period="all">All Time</button>
+              <button type="button" class="pill" data-print-period="month">This Month</button>
+              <button type="button" class="pill" data-print-period="week">7 Days</button>
+              <button type="button" class="pill" data-print-period="today">Today</button>
+              <button type="button" class="pill" data-print-period="custom">Custom</button>
+            </div>
+            <button type="button" id="exportPrintCsvBtn" class="btn btn-outline">Export CSV</button>
+            <button type="button" id="openAddPrintJobBtn" class="btn btn-gold">+ Upload Print / Form Work</button>
+          </div>
+        </div>
+
+        <div id="printCustomDateFilter" class="custom-date-bar hidden">
+          <label>From <input type="date" id="printDateFrom"></label>
+          <label>To <input type="date" id="printDateTo"></label>
+          <button type="button" id="applyPrintCustomDateBtn" class="btn btn-sm btn-primary">Apply</button>
+        </div>
+
+        <!-- Separate KPI Cards for Print & Form Work -->
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-head">
+              <span>Print &amp; Form Charges</span>
+              <span class="kpi-icon rupee-kpi-icon">₹</span>
+            </div>
+            <div class="kpi-value tabular" id="printKpiRevenue">₹0.00</div>
+            <div class="kpi-sub" id="printKpiJobsCount">0 work entries</div>
+          </div>
+
+          <div class="kpi-card">
+            <div class="kpi-head">
+              <span>Paper / Ink / Portal Cost</span>
+              <span class="kpi-icon">🧾</span>
+            </div>
+            <div class="kpi-value tabular" id="printKpiCost">₹0.00</div>
+            <div class="kpi-sub" id="printKpiPending">Pending customer dues: ₹0.00</div>
+          </div>
+
+          <div class="kpi-card kpi-highlight">
+            <div class="kpi-head">
+              <span>Print &amp; Form Net Profit</span>
+              <span class="kpi-icon">📈</span>
+            </div>
+            <div class="kpi-value tabular" id="printKpiProfit">₹0.00</div>
+            <div class="kpi-sub" id="printKpiMargin">0.0% profit margin</div>
+          </div>
+
+          <div class="kpi-card">
+            <div class="kpi-head">
+              <span>Print &amp; Form Volume</span>
+              <span class="kpi-icon">🖨️</span>
+            </div>
+            <div class="kpi-value tabular" id="printKpiVolume">0 pgs</div>
+            <div class="kpi-sub" id="printKpiVolumeDetail">0 B&amp;W · 0 Color · 0 Forms</div>
+          </div>
+        </div>
+
+        <!-- Dedicated Graph & Service Breakdown -->
+        <div class="dashboard-grid">
+          <div class="panel chart-panel">
+            <div class="panel-header">
+              <div>
+                <h3 id="printChartTitle">Day-wise Print &amp; Form Profit Graph</h3>
+                <p class="panel-sub" id="printChartSubtitle">Separate revenue, expense &amp; net profit from printing &amp; online forms</p>
+              </div>
+              <div class="chart-controls-right">
+                <div class="sub-tabs chart-mode-tabs" id="printChartModeTabs">
+                  <button type="button" class="sub-tab active" data-print-chart="daily">Day-wise</button>
+                  <button type="button" class="sub-tab" data-print-chart="monthly">Monthly</button>
+                  <button type="button" class="sub-tab" data-print-chart="type">By Work Type</button>
+                </div>
+                <div class="chart-legend">
+                  <span><i class="dot dot-rev"></i> Charge</span>
+                  <span><i class="dot dot-cost"></i> Expense</span>
+                  <span><i class="dot dot-profit"></i> Profit</span>
+                </div>
+              </div>
+            </div>
+            <div id="printChartContainer" class="profit-chart"></div>
+            <div id="printChartHoverBar" class="chart-hover-bar">Hover or tap any bar to see exact rupee profit &amp; print volume.</div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <div>
+                <h3>Work Type Profit Summary</h3>
+                <p class="panel-sub">Color vs B&amp;W vs Online Form Work</p>
+              </div>
+            </div>
+            <div id="printTypeSummaryList" class="type-breakdown-list"></div>
+          </div>
+        </div>
+
+        <!-- Separate Print & Form Lists (Entries / Day-wise / Month-wise) -->
+        <div class="panel">
+          <div class="panel-header">
+            <div>
+              <h3>Print &amp; Form Work Ledger</h3>
+              <p class="panel-sub">Searchable separate log of all color prints, B&amp;W prints &amp; online form work</p>
+            </div>
+            <div class="report-header-actions">
+              <input type="search" id="printSearchInput" class="search-input" placeholder="Search form, customer, file..." style="width:210px;">
+              <div class="sub-tabs" id="printReportTabs">
+                <button type="button" class="sub-tab active" data-print-tab="entries">All Work Entries</button>
+                <button type="button" class="sub-tab" data-print-tab="daily">Day-wise Profit</button>
+                <button type="button" class="sub-tab" data-print-tab="monthly">Month-wise Profit</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- List 1: Individual Entries -->
+          <div id="printPanelEntries" class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Type</th>
+                  <th>Work / Form Details &amp; File</th>
+                  <th class="num">B&amp;W / Color</th>
+                  <th>Customer</th>
+                  <th class="num">Charge</th>
+                  <th class="num">Expense</th>
+                  <th class="num">Net Profit</th>
+                  <th>Payment</th>
+                  <th class="actions-col">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="printEntriesBody"></tbody>
+            </table>
+          </div>
+
+          <!-- List 2: Day-wise Print Profit -->
+          <div id="printPanelDaily" class="table-wrap hidden">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th class="num">Jobs</th>
+                  <th class="num">B&amp;W Pages</th>
+                  <th class="num">Color Pages</th>
+                  <th class="num">Forms Done</th>
+                  <th class="num">Total Charge</th>
+                  <th class="num">Expense</th>
+                  <th class="num">Net Profit</th>
+                  <th class="num">Margin</th>
+                </tr>
+              </thead>
+              <tbody id="printDailyBody"></tbody>
+            </table>
+          </div>
+
+          <!-- List 3: Month-wise Print Profit -->
+          <div id="printPanelMonthly" class="table-wrap hidden">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Month</th>
+                  <th class="num">Jobs</th>
+                  <th class="num">B&amp;W Pages</th>
+                  <th class="num">Color Pages</th>
+                  <th class="num">Forms Done</th>
+                  <th class="num">Total Charge</th>
+                  <th class="num">Expense</th>
+                  <th class="num">Net Profit</th>
+                  <th class="num">Margin</th>
+                </tr>
+              </thead>
+              <tbody id="printMonthlyBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- VIEW 7: SETTINGS, CLOUD SYNC & BACKUP                            -->
       <!-- ================================================================ -->
       <section id="view-settings" class="console-view">
         <div class="page-header">
@@ -998,6 +1193,139 @@
     </div>
   </div>
 
-  <script src="manage.js?v=3"></script>
+  <!-- ====================================================================== -->
+  <!-- MODAL 6: UPLOAD / ADD PRINT & FORM WORK                                -->
+  <!-- ====================================================================== -->
+  <div id="printJobModal" class="modal" aria-hidden="true">
+    <div class="modal-backdrop" data-close-modal="printJobModal"></div>
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <div>
+          <span class="modal-eyebrow">PRINTING &amp; FORM SERVICES</span>
+          <h3 id="printJobModalTitle">Add Print / Form Work</h3>
+        </div>
+        <button type="button" class="modal-close" data-close-modal="printJobModal">×</button>
+      </div>
+      <form id="printJobForm" class="modal-body">
+        <input type="hidden" id="printJobEditId">
+
+        <div class="form-row-3">
+          <div class="form-group">
+            <label for="pjDate">Work Date *</label>
+            <input type="date" id="pjDate" required>
+          </div>
+          <div class="form-group">
+            <label for="pjServiceType">Service Type *</label>
+            <select id="pjServiceType" required>
+              <option value="Form Work">Online Form Work</option>
+              <option value="Color Print">Color Print</option>
+              <option value="B&W Print">B&amp;W Print / Xerox</option>
+              <option value="Mixed / Combo">Mixed (Form + Print)</option>
+              <option value="Scan / Lamination">Scan / Lamination</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="pjPaymentMode">Payment Mode</label>
+            <select id="pjPaymentMode">
+              <option value="UPI">UPI · Paid</option>
+              <option value="Cash">Cash · Paid</option>
+              <option value="Pending">Pending / Due</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="pjTitle">Work / Form Name (What print or form work?) *</label>
+          <input type="text" id="pjTitle" list="formWorkSuggestions" required placeholder="e.g. PAN Card Form + 2 Color Prints, College Admission Form, 25 B&amp;W Xerox">
+          <datalist id="formWorkSuggestions">
+            <option value="Online PAN Card Application + Print"></option>
+            <option value="College Admission Form Fill-up"></option>
+            <option value="Scholarship Online Form + Document Print"></option>
+            <option value="WB Domicile / Caste Certificate Form"></option>
+            <option value="Passport Application Form + Color Print"></option>
+            <option value="Aadhaar / Voter ID Card Color Print &amp; Lamination"></option>
+            <option value="Train / Flight Ticket Booking &amp; Print"></option>
+            <option value="Resume Design &amp; Print"></option>
+            <option value="B&amp;W Document Print / Xerox"></option>
+            <option value="Color Photo / Poster Print"></option>
+          </datalist>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="pjBwPages">Black &amp; White Pages (Qty)</label>
+            <input type="number" id="pjBwPages" min="0" step="1" value="0" placeholder="0">
+          </div>
+          <div class="form-group">
+            <label for="pjColorPages">Color Pages (Qty)</label>
+            <input type="number" id="pjColorPages" min="0" step="1" value="0" placeholder="0">
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="pjCharge">Customer Charge (₹) *</label>
+            <input type="number" id="pjCharge" min="0" step="0.01" required placeholder="Total amount charged to customer">
+          </div>
+          <div class="form-group">
+            <label for="pjCost">Paper / Ink / Portal Expense (₹)</label>
+            <input type="number" id="pjCost" min="0" step="0.01" value="0" placeholder="Your paper/ink/portal cost">
+          </div>
+        </div>
+
+        <div id="pjLiveProfitStrip" class="print-profit-badge">
+          Net Profit on This Work: <strong id="pjLiveProfitVal" class="tabular">₹0.00</strong>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="pjCustomerName">Customer Name</label>
+            <input type="text" id="pjCustomerName" placeholder="Walk-in Customer">
+          </div>
+          <div class="form-group">
+            <label for="pjCustomerContact">Customer Contact (Phone)</label>
+            <input type="tel" id="pjCustomerContact" placeholder="Phone (optional)">
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="pjFileUpload">Upload Print File / Form Receipt (Image, PDF or Doc — optional)</label>
+          <div class="file-attach-box">
+            <input type="file" id="pjFileUpload" accept="image/*,.pdf,.doc,.docx">
+            <div id="pjFileStatus" class="field-hint"></div>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="pjNotes">Notes (Application ID / Details)</label>
+          <input type="text" id="pjNotes" placeholder="Application ref #, size A4/Glossy, etc.">
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline" data-close-modal="printJobModal">Cancel</button>
+          <button type="submit" class="btn btn-gold">Save Print / Form Work ✓</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ====================================================================== -->
+  <!-- MODAL 7: ATTACHMENT FILE / PHOTO VIEWER                                -->
+  <!-- ====================================================================== -->
+  <div id="attachmentModal" class="modal" aria-hidden="true">
+    <div class="modal-backdrop" data-close-modal="attachmentModal"></div>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <div>
+          <span class="modal-eyebrow">UPLOADED PRINT FILE</span>
+          <h3 id="attachModalTitle">Work Attachment</h3>
+        </div>
+        <button type="button" class="modal-close" data-close-modal="attachmentModal">×</button>
+      </div>
+      <div id="attachModalBody" class="modal-body" style="text-align:center;"></div>
+    </div>
+  </div>
+
+  <script src="manage.js?v=4"></script>
 </body>
 </html>
