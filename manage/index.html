@@ -11,9 +11,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=Playfair+Display:ital,wght@0,500;0,600;0,700;1,500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="manage.css?v=6">
+  <link rel="stylesheet" href="manage.css?v=7">
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="config.js?v=6"></script>
+  <script src="config.js?v=7"></script>
 </head>
 <body>
 
@@ -195,7 +195,11 @@
           <button type="button" id="clearSampleOnlyBtn" class="btn btn-sm btn-danger">Remove Sample Data</button>
         </div>
 
-        <!-- KPI Summary Cards -->
+        <!-- ROW 1: OVERALL ACTUAL BUSINESS PROFIT (Total Sales - Total Bought) -->
+        <div class="kpi-section-label">
+          <span>OVERALL ACTUAL PROFIT</span>
+          <small>Total Customer Sales minus Total Farmer / Vendor Purchases</small>
+        </div>
         <div class="kpi-grid">
           <div class="kpi-card">
             <div class="kpi-head">
@@ -208,29 +212,72 @@
 
           <div class="kpi-card">
             <div class="kpi-head">
-              <span>Cost of Goods Sold (COGS)</span>
-              <span class="kpi-icon">📥</span>
+              <span>Total Bought (Farmers / Vendors)</span>
+              <span class="kpi-icon">🌾</span>
             </div>
-            <div class="kpi-value tabular" id="kpiCogs">₹0.00</div>
-            <div class="kpi-sub" id="kpiPurchasedTotal">Total bought from farmers: ₹0.00</div>
+            <div class="kpi-value tabular" id="kpiTotalBought">₹0.00</div>
+            <div class="kpi-sub" id="kpiFarmerDues">Farmer dues pending: ₹0.00</div>
           </div>
 
-          <div class="kpi-card kpi-highlight">
+          <div class="kpi-card kpi-highlight" id="kpiOverallProfitCard">
             <div class="kpi-head">
-              <span>Net Profit Made</span>
-              <span class="kpi-icon">📈</span>
+              <span>Overall Actual Profit</span>
+              <span class="kpi-icon">💰</span>
             </div>
-            <div class="kpi-value tabular" id="kpiProfit">₹0.00</div>
-            <div class="kpi-sub" id="kpiMargin">0.0% profit margin</div>
+            <div class="kpi-value tabular" id="kpiOverallProfit">₹0.00</div>
+            <div class="kpi-sub" id="kpiOverallMargin">Total Sales − Total Bought</div>
           </div>
 
           <div class="kpi-card">
             <div class="kpi-head">
-              <span>Stock Value (At Buy Cost)</span>
+              <span>Remaining Stock Value</span>
               <span class="kpi-icon">📦</span>
             </div>
             <div class="kpi-value tabular" id="kpiStockValue">₹0.00</div>
-            <div class="kpi-sub" id="kpiFarmerDues">Farmer dues pending: ₹0.00</div>
+            <div class="kpi-sub" id="kpiPurchasedTotal">Cost of unsold stock in hand</div>
+          </div>
+        </div>
+
+        <!-- ROW 2: DAY-BY-DAY & SOLD MARGIN PROFIT (Handles Discount / Less Price) -->
+        <div class="kpi-section-label">
+          <span>DAY-BY-DAY SALES &amp; PROFIT MARGIN</span>
+          <small>Tracks today's performance &amp; per-item margin (shows loss in red if sold below buy price)</small>
+        </div>
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-head">
+              <span>Today's Sales</span>
+              <span class="kpi-icon">📅</span>
+            </div>
+            <div class="kpi-value tabular" id="kpiTodayRevenue">₹0.00</div>
+            <div class="kpi-sub" id="kpiTodaySalesCount">0 bills today</div>
+          </div>
+
+          <div class="kpi-card">
+            <div class="kpi-head">
+              <span>Cost of Sold Items (COGS)</span>
+              <span class="kpi-icon">📥</span>
+            </div>
+            <div class="kpi-value tabular" id="kpiCogs">₹0.00</div>
+            <div class="kpi-sub" id="kpiTodayBought">Bought today: ₹0.00</div>
+          </div>
+
+          <div class="kpi-card kpi-highlight" id="kpiTodayProfitCard">
+            <div class="kpi-head">
+              <span>Today's Profit / Loss</span>
+              <span class="kpi-icon">📊</span>
+            </div>
+            <div class="kpi-value tabular" id="kpiTodayProfit">₹0.00</div>
+            <div class="kpi-sub" id="kpiTodayMargin">Today's sales − sold cost</div>
+          </div>
+
+          <div class="kpi-card kpi-highlight" id="kpiProfitCard">
+            <div class="kpi-head">
+              <span>Sold Margin Profit (Period)</span>
+              <span class="kpi-icon">📈</span>
+            </div>
+            <div class="kpi-value tabular" id="kpiProfit">₹0.00</div>
+            <div class="kpi-sub" id="kpiMargin">0.0% profit margin</div>
           </div>
         </div>
 
@@ -239,19 +286,19 @@
           <div class="panel chart-panel">
             <div class="panel-header">
               <div>
-                <h3 id="chartTitle">Sales &amp; Profit Graph</h3>
-                <p class="panel-sub" id="chartSubtitle">Monthly revenue, buying cost &amp; net profit breakdown</p>
+                <h3 id="chartTitle">Day-by-Day Sales &amp; Profit Graph</h3>
+                <p class="panel-sub" id="chartSubtitle">Daily sales revenue, buying cost &amp; net profit/loss</p>
               </div>
               <div class="chart-controls-right">
                 <div class="sub-tabs chart-mode-tabs" id="chartModeTabs">
-                  <button type="button" class="sub-tab active" data-chart-mode="monthly">Monthly</button>
-                  <button type="button" class="sub-tab" data-chart-mode="daily">Date-wise</button>
+                  <button type="button" class="sub-tab active" data-chart-mode="daily">Day-by-Day</button>
+                  <button type="button" class="sub-tab" data-chart-mode="monthly">Monthly</button>
                   <button type="button" class="sub-tab" data-chart-mode="product">By Product</button>
                 </div>
                 <div class="chart-legend">
-                  <span><i class="dot dot-rev"></i> Revenue</span>
+                  <span><i class="dot dot-rev"></i> Sales</span>
                   <span><i class="dot dot-cost"></i> Cost</span>
-                  <span><i class="dot dot-profit"></i> Profit</span>
+                  <span><i class="dot dot-profit"></i> Profit / Loss</span>
                 </div>
               </div>
             </div>
@@ -1368,6 +1415,6 @@
     </div>
   </div>
 
-  <script src="manage.js?v=6"></script>
+  <script src="manage.js?v=7"></script>
 </body>
 </html>

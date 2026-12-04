@@ -120,7 +120,7 @@ create policy "Authenticated owner access" on public.print_jobs for all to authe
     invSubTab: "summary",
     dashPeriod: "all",
     dashProductId: "all",
-    chartMode: "monthly",
+    chartMode: "daily",
     reportTab: "product",
     dashDateFrom: "",
     dashDateTo: "",
@@ -830,23 +830,92 @@ create policy "Authenticated owner access" on public.print_jobs for all to authe
       .reduce((acc, b) => acc + (Number(b.total_buy_cost) || 0), 0);
 
     const hasSales = filteredSales.length > 0 && filteredSaleItems.length > 0;
+    const overallActual = round2(totalRevenue - totalPurchased);
+    const overallMarginPct = totalRevenue > 0 ? (overallActual / totalRevenue) * 100 : 0;
+
+    // Today's Day-by-Day metrics (respecting product filter if selected)
+    const today = todayISO();
+    const todaySalesAll = state.sales.filter((s) => s.sale_date === today);
+    const todaySaleIds = new Set(todaySalesAll.map((s) => s.id));
+    let todayItems = state.saleItems.filter((si) => todaySaleIds.has(si.sale_id));
+    if (prodFilter !== "all") {
+      todayItems = todayItems.filter((si) => si.product_id === prodFilter);
+    }
+    const todayMatchingIds = new Set(todayItems.map((si) => si.sale_id));
+    const todaySalesFiltered = prodFilter === "all"
+      ? todaySalesAll
+      : todaySalesAll.filter((s) => todayMatchingIds.has(s.id));
+
+    const todayRev = prodFilter === "all"
+      ? todaySalesFiltered.reduce((a, s) => a + (Number(s.total_revenue) || 0), 0)
+      : todayItems.reduce((a, si) => a + (Number(si.line_revenue) || 0), 0);
+    const todayCogs = prodFilter === "all"
+      ? todaySalesFiltered.reduce((a, s) => a + (Number(s.total_cost) || 0), 0)
+      : todayItems.reduce((a, si) => a + (Number(si.line_cost) || 0), 0);
+    const todayProfit = round2(todayRev - todayCogs);
+    const todayHasSales = todaySalesFiltered.length > 0 && todayItems.length > 0;
+    const todayBought = (prodFilter === "all" ? state.batches : state.batches.filter((b) => b.product_id === prodFilter))
+      .filter((b) => b.purchase_date === today)
+      .reduce((a, b) => a + (Number(b.total_buy_cost) || 0), 0);
+
+    // Row 1: Overall Actual Profit (Sales vs Total Farmer/Vendor Purchases)
     $("kpiRevenue").textContent = formatINR(totalRevenue);
     $("kpiSalesCount").textContent = hasSales
       ? `${filteredSales.length} completed bill${filteredSales.length === 1 ? "" : "s"}`
       : "0 completed bills (no customer sales yet)";
 
-    $("kpiCogs").textContent = formatINR(totalCogs);
-    $("kpiPurchasedTotal").textContent = `Purchased from farmers: ${formatINR(totalPurchased)}`;
+    $("kpiTotalBought").textContent = formatINR(totalPurchased);
+    $("kpiFarmerDues").textContent = `Farmer dues pending: ${formatINR(pendingFarmerDues)}`;
 
+    const overallCard = $("kpiOverallProfitCard");
+    if (hasSales) {
+      $("kpiOverallProfit").textContent = `${overallActual > 0 ? "+" : ""}${formatINR(overallActual)}`;
+      if (overallCard) overallCard.classList.toggle("kpi-loss", overallActual < 0);
+      $("kpiOverallMargin").textContent = overallActual >= 0
+        ? `Actual cash profit after all purchases (${overallMarginPct.toFixed(1)}%)`
+        : `Recovering stock / loss vs total bought (${formatINR(Math.abs(overallActual))} short)`;
+    } else {
+      $("kpiOverallProfit").textContent = formatINR(0);
+      if (overallCard) overallCard.classList.remove("kpi-loss");
+      $("kpiOverallMargin").textContent = totalPurchased > 0
+        ? "No customer sales yet (bought stock in inventory)"
+        : "Total Sales − Total Bought";
+    }
+
+    $("kpiStockValue").textContent = formatINR(currentStockVal);
+    $("kpiPurchasedTotal").textContent = `Unsold stock cost · Bought: ${formatINR(totalPurchased)}`;
+
+    // Row 2: Day-by-Day & Per-Sale Margin Profit (Handles selling at less price / loss)
+    $("kpiTodayRevenue").textContent = formatINR(todayRev);
+    $("kpiTodaySalesCount").textContent = todayHasSales
+      ? `${todaySalesFiltered.length} bill${todaySalesFiltered.length === 1 ? "" : "s"} today`
+      : "No sales today yet";
+
+    $("kpiCogs").textContent = formatINR(totalCogs);
+    $("kpiTodayBought").textContent = `Bought today: ${formatINR(todayBought)} · Sold today cost: ${formatINR(todayCogs)}`;
+
+    const todayCard = $("kpiTodayProfitCard");
+    if (todayHasSales) {
+      $("kpiTodayProfit").textContent = `${todayProfit > 0 ? "+" : ""}${formatINR(todayProfit)}`;
+      if (todayCard) todayCard.classList.toggle("kpi-loss", todayProfit < 0);
+      const tMargin = todayRev > 0 ? ((todayProfit / todayRev) * 100).toFixed(1) : "0.0";
+      $("kpiTodayMargin").textContent = todayProfit >= 0
+        ? `Today's margin (${tMargin}%)`
+        : `Today's loss (sold below buy cost: ${tMargin}%)`;
+    } else {
+      $("kpiTodayProfit").textContent = formatINR(0);
+      if (todayCard) todayCard.classList.remove("kpi-loss");
+      $("kpiTodayMargin").textContent = "Waiting for today's sales";
+    }
+
+    const profitCard = $("kpiProfitCard");
     $("kpiProfit").textContent = hasSales
       ? `${totalProfit > 0 ? "+" : ""}${formatINR(totalProfit)}`
       : formatINR(0);
+    if (profitCard) profitCard.classList.toggle("kpi-loss", hasSales && totalProfit < 0);
     $("kpiMargin").textContent = hasSales
-      ? `${marginPct.toFixed(1)}% profit margin`
-      : (totalPurchased > 0 ? "Waiting for customer sale (stock purchased)" : "0.0% profit margin");
-
-    $("kpiStockValue").textContent = formatINR(currentStockVal);
-    $("kpiFarmerDues").textContent = `Farmer dues pending: ${formatINR(pendingFarmerDues)}`;
+      ? (totalProfit >= 0 ? `${marginPct.toFixed(1)}% sold profit margin` : `Loss (${marginPct.toFixed(1)}% sold below cost)`)
+      : (totalPurchased > 0 ? "Waiting for customer sale" : "0.0% profit margin");
 
     renderProfitChart(filteredSales, filteredSaleItems, saleMap);
     renderAlertsWidget();

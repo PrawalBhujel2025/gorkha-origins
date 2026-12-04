@@ -731,6 +731,28 @@ code {
   color: #fff;
   border-color: var(--gold);
 }
+.kpi-card.kpi-highlight.kpi-loss {
+  background: linear-gradient(135deg, #6e1a18, #992522);
+  color: #fff;
+  border-color: #fca5a5;
+}
+.kpi-section-label {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 4px 0 10px;
+}
+.kpi-section-label span {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: var(--bg-sidebar);
+}
+.kpi-section-label small {
+  font-size: 12px;
+  color: var(--text-muted);
+}
 .kpi-head {
   display: flex;
   justify-content: space-between;
