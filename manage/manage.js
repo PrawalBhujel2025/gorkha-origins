@@ -55,7 +55,7 @@ create table if not exists public.inventory_batches (
 create table if not exists public.sales (
   id uuid primary key default gen_random_uuid(),
   bill_number text not null,
-  customer_name text not null default 'Walk-in Customer',
+  customer_name text not null default 'Direct Customer',
   customer_contact text not null default '',
   payment_mode text not null default 'UPI',
   payment_status text not null default 'paid' check (payment_status in ('paid', 'pending')),
@@ -1622,7 +1622,7 @@ create policy "Authenticated owner access" on public.print_jobs for all to authe
       const paymentMode = $("salePaymentMode").value || "UPI";
       const saleRecord = {
         bill_number: billNumber,
-        customer_name: ($("saleCustomerName").value || "").trim() || "Walk-in Customer",
+        customer_name: ($("saleCustomerName").value || "").trim() || "Direct Customer",
         customer_contact: ($("saleCustomerPhone").value || "").trim(),
         payment_mode: paymentMode,
         payment_status: paymentMode === "Pending" ? "pending" : "paid",
@@ -2180,7 +2180,7 @@ create policy "Authenticated owner access" on public.print_jobs for all to authe
               ${fileChip}
             </td>
             <td class="num">${Number(j.bw_pages) || 0} B&amp;W · ${Number(j.color_pages) || 0} Color</td>
-            <td><strong>${escapeHtml(j.customer_name || "Walk-in")}</strong>${j.customer_contact ? `<span class="sub-text">${escapeHtml(j.customer_contact)}</span>` : ""}</td>
+            <td><strong>${escapeHtml(j.customer_name || "Direct Customer")}</strong>${j.customer_contact ? `<span class="sub-text">${escapeHtml(j.customer_contact)}</span>` : ""}</td>
             <td class="num">${formatINR(j.charge_amount)}</td>
             <td class="num">${formatINR(j.cost_amount)}</td>
             <td class="num ${prof >= 0 ? "profit-pos" : "profit-neg"}">${prof >= 0 ? "+" : ""}${formatINR(prof)}</td>
@@ -3540,7 +3540,7 @@ create policy "Authenticated owner access" on public.print_jobs for all to authe
         work_title: $("pjTitle").value.trim(),
         bw_pages: Math.max(0, parseInt($("pjBwPages").value, 10) || 0),
         color_pages: Math.max(0, parseInt($("pjColorPages").value, 10) || 0),
-        customer_name: $("pjCustomerName").value.trim() || "Walk-in Customer",
+        customer_name: $("pjCustomerName").value.trim() || "Direct Customer",
         customer_contact: $("pjCustomerContact").value.trim(),
         charge_amount: charge,
         cost_amount: cost,

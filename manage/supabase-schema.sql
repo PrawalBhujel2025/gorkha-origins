@@ -49,7 +49,7 @@ create table if not exists public.inventory_batches (
 create table if not exists public.sales (
   id uuid primary key default gen_random_uuid(),
   bill_number text not null,
-  customer_name text not null default 'Walk-in Customer',
+  customer_name text not null default 'Direct Customer',
   customer_contact text not null default '',
   payment_mode text not null default 'UPI',
   payment_status text not null default 'paid' check (payment_status in ('paid', 'pending')),
@@ -85,7 +85,7 @@ create table if not exists public.print_jobs (
   work_title text not null,
   bw_pages integer not null default 0 check (bw_pages >= 0),
   color_pages integer not null default 0 check (color_pages >= 0),
-  customer_name text not null default 'Walk-in Customer',
+  customer_name text not null default 'Direct Customer',
   customer_contact text not null default '',
   charge_amount numeric(12,2) not null default 0 check (charge_amount >= 0),
   cost_amount numeric(12,2) not null default 0 check (cost_amount >= 0),

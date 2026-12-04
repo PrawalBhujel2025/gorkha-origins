@@ -11,9 +11,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=Playfair+Display:ital,wght@0,500;0,600;0,700;1,500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="manage.css?v=8">
+  <link rel="stylesheet" href="manage.css?v=9">
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="config.js?v=8"></script>
+  <script src="config.js?v=9"></script>
 </head>
 <body>
 
@@ -122,20 +122,20 @@
           <span>Dashboard &amp; Profit</span>
         </button>
         <button type="button" class="nav-item" data-view="inventory">
-          <span class="nav-icon">📦</span>
-          <span>Inventory &amp; Purchases</span>
+          <span class="nav-icon">📥</span>
+          <span>Buy from Farmer (Stock)</span>
         </button>
         <button type="button" class="nav-item" data-view="sell">
-          <span class="nav-icon">🧾</span>
-          <span>Sell &amp; Billing</span>
+          <span class="nav-icon">🛒</span>
+          <span>Sell to Customer</span>
         </button>
         <button type="button" class="nav-item" data-view="sales">
           <span class="nav-icon rupee-nav-icon">₹</span>
-          <span>Sales History</span>
+          <span>Customer Sales Bills</span>
         </button>
         <button type="button" class="nav-item" data-view="farmers">
           <span class="nav-icon">🌾</span>
-          <span>Farmers Directory</span>
+          <span>Farmers / Vendors</span>
         </button>
         <button type="button" class="nav-item" data-view="printing">
           <span class="nav-icon">🖨️</span>
@@ -392,24 +392,24 @@
       </section>
 
       <!-- ================================================================ -->
-      <!-- VIEW 2: INVENTORY & FARMER PURCHASES                             -->
+      <!-- VIEW 2: BUY FROM FARMER & STOCK INVENTORY                        -->
       <!-- ================================================================ -->
       <section id="view-inventory" class="console-view">
         <div class="page-header">
           <div>
-            <span class="page-eyebrow">STOCK &amp; SOURCING</span>
-            <h1>Inventory &amp; Farmer Purchases</h1>
+            <span class="page-eyebrow">BUY FROM FARMER / VENDOR (STOCK IN)</span>
+            <h1>Buy from Farmer &amp; Stock Inventory</h1>
           </div>
           <div class="page-actions">
             <button type="button" id="exportInventoryCsvBtn" class="btn btn-outline">Export CSV</button>
-            <button type="button" class="btn btn-primary quick-add-stock-btn">+ Add Stock / Farmer Purchase</button>
+            <button type="button" class="btn btn-primary quick-add-stock-btn">+ Buy Stock from Farmer</button>
           </div>
         </div>
 
         <div class="toolbar">
           <div class="sub-tabs" id="inventorySubTabs">
-            <button type="button" class="sub-tab active" data-inv-tab="summary">Product Stock Summary</button>
-            <button type="button" class="sub-tab" data-inv-tab="batches">Farmer Purchase Batches</button>
+            <button type="button" class="sub-tab active" data-inv-tab="summary">Current Stock in Hand</button>
+            <button type="button" class="sub-tab" data-inv-tab="batches">Buy History (From Farmers)</button>
           </div>
 
           <div class="filter-controls">
@@ -481,16 +481,16 @@
       </section>
 
       <!-- ================================================================ -->
-      <!-- VIEW 3: SELL PRODUCTS & BILLING                                  -->
+      <!-- VIEW 3: SELL TO CUSTOMER (BILLING)                               -->
       <!-- ================================================================ -->
       <section id="view-sell" class="console-view">
         <div class="page-header">
           <div>
-            <span class="page-eyebrow">POINT OF SALE</span>
-            <h1>Sell from Inventory</h1>
+            <span class="page-eyebrow">CUSTOMER BILLING (STOCK OUT · RECORDS PROFIT)</span>
+            <h1>Sell to Customer</h1>
           </div>
           <div class="page-actions">
-            <button type="button" class="btn btn-outline" data-jump-view="sales">View Sales History →</button>
+            <button type="button" class="btn btn-outline" data-jump-view="sales">Customer Sales Bills →</button>
           </div>
         </div>
 
@@ -576,7 +576,7 @@
               <div class="form-row-2">
                 <div class="form-group">
                   <label for="saleCustomerName">Customer Name</label>
-                  <input type="text" id="saleCustomerName" placeholder="Walk-in Customer">
+                  <input type="text" id="saleCustomerName" placeholder="Enter customer name (optional)">
                 </div>
                 <div class="form-group">
                   <label for="saleCustomerPhone">Customer Contact</label>
@@ -629,17 +629,17 @@
       </section>
 
       <!-- ================================================================ -->
-      <!-- VIEW 4: SALES & PROFIT HISTORY                                   -->
+      <!-- VIEW 4: CUSTOMER SALES & PROFIT HISTORY                          -->
       <!-- ================================================================ -->
       <section id="view-sales" class="console-view">
         <div class="page-header">
           <div>
-            <span class="page-eyebrow">TRANSACTIONS</span>
-            <h1>Sales &amp; Profit History</h1>
+            <span class="page-eyebrow">CUSTOMER BILLS &amp; PROFIT</span>
+            <h1>Customer Sales &amp; Profit History</h1>
           </div>
           <div class="page-actions">
             <button type="button" id="exportSalesCsvBtn" class="btn btn-outline">Export CSV</button>
-            <button type="button" class="btn btn-gold quick-sell-trigger">+ New Sale</button>
+            <button type="button" class="btn btn-gold quick-sell-trigger">+ Sell to Customer</button>
           </div>
         </div>
 
@@ -1339,7 +1339,7 @@
         <div class="form-row-2">
           <div class="form-group">
             <label for="pjCustomerName">Customer Name</label>
-            <input type="text" id="pjCustomerName" placeholder="Walk-in Customer">
+            <input type="text" id="pjCustomerName" placeholder="Enter customer name (optional)">
           </div>
           <div class="form-group">
             <label for="pjCustomerContact">Customer Contact (Phone)</label>
@@ -1415,6 +1415,6 @@
     </div>
   </div>
 
-  <script src="manage.js?v=8"></script>
+  <script src="manage.js?v=9"></script>
 </body>
 </html>
