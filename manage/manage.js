@@ -829,7 +829,11 @@ create policy "Authenticated owner access" on public.print_jobs for all to authe
       .filter((b) => b.payment_status === "pending")
       .reduce((acc, b) => acc + (Number(b.total_buy_cost) || 0), 0);
 
-    const hasSales = filteredSales.length > 0 && filteredSaleItems.length > 0;
+    const hasSales = filteredSales.length > 0;
+    const paidRevenue = filteredSales
+      .filter((s) => s.payment_status !== "pending")
+      .reduce((acc, s) => acc + (Number(s.total_revenue) || 0), 0);
+    const pendingCustomerRevenue = round2(totalRevenue - paidRevenue);
     const overallActual = round2(totalRevenue - totalPurchased);
     const overallMarginPct = totalRevenue > 0 ? (overallActual / totalRevenue) * 100 : 0;
 
@@ -861,7 +865,7 @@ create policy "Authenticated owner access" on public.print_jobs for all to authe
     // Row 1: Overall Actual Profit (Sales vs Total Farmer/Vendor Purchases)
     $("kpiRevenue").textContent = formatINR(totalRevenue);
     $("kpiSalesCount").innerHTML = hasSales
-      ? `${filteredSales.length} completed bill${filteredSales.length === 1 ? "" : "s"} · <button type="button" class="link-btn" data-jump-view="sales">View Bills →</button>`
+      ? `${filteredSales.length} bill${filteredSales.length === 1 ? "" : "s"}${pendingCustomerRevenue > 0 ? ` · Pending: ${formatINR(pendingCustomerRevenue)}` : ""} · <button type="button" class="link-btn" data-jump-view="sales">View Bills →</button>`
       : "0 completed bills (no customer sales yet)";
 
     $("kpiTotalBought").textContent = formatINR(totalPurchased);
@@ -897,8 +901,8 @@ create policy "Authenticated owner access" on public.print_jobs for all to authe
       ? `${todaySalesFiltered.length} bill${todaySalesFiltered.length === 1 ? "" : "s"} today`
       : "No sales today yet";
 
-    $("kpiCogs").textContent = formatINR(totalCogs);
-    $("kpiTodayBought").textContent = `Bought today: ${formatINR(todayBought)} · Sold today cost: ${formatINR(todayCogs)}`;
+    $("kpiCogs").textContent = formatINR(todayCogs);
+    $("kpiTodayBought").textContent = `Bought today: ${formatINR(todayBought)} · Period COGS: ${formatINR(totalCogs)}`;
 
     const todayCard = $("kpiTodayProfitCard");
     if (todayHasSales) {
@@ -929,7 +933,9 @@ create policy "Authenticated owner access" on public.print_jobs for all to authe
       profitCard.classList.toggle("kpi-loss", hasSales && totalProfit < 0);
     }
     $("kpiMargin").textContent = hasSales
-      ? (totalProfit >= 0 ? `${marginPct.toFixed(1)}% sold profit margin` : `Loss (${marginPct.toFixed(1)}% sold below cost)`)
+      ? (totalProfit >= 0
+          ? `Sales ${formatINR(totalRevenue)} − COGS ${formatINR(totalCogs)} (${marginPct.toFixed(1)}%)`
+          : `Loss: Sales ${formatINR(totalRevenue)} − COGS ${formatINR(totalCogs)} (${marginPct.toFixed(1)}%)`)
       : (totalPurchased > 0 ? "Waiting for customer sale" : "0.0% profit margin");
 
     renderProfitChart(filteredSales, filteredSaleItems, saleMap);
@@ -1443,18 +1449,21 @@ create policy "Authenticated owner access" on public.print_jobs for all to authe
     const prodId = $("sellProductSelect").value;
     const p = state.products.find((x) => x.id === prodId);
     const qty = Number($("sellQty").value) || 0;
+    const totalInput = $("sellLineTotal");
 
     if (source === "lineTotal") {
-      const total = Number($("sellLineTotal").value) || 0;
+      const total = Number(totalInput.value) || 0;
+      totalInput.dataset.manualTotal = totalInput.value !== "" ? "1" : "";
       if (qty > 0) {
         $("sellUnitPrice").value = round2(total / qty);
       }
     } else {
+      totalInput.dataset.manualTotal = "";
       const unitPrice = Number($("sellUnitPrice").value) || 0;
       if (qty > 0 && unitPrice >= 0) {
-        $("sellLineTotal").value = round2(qty * unitPrice);
+        totalInput.value = round2(qty * unitPrice);
       } else {
-        $("sellLineTotal").value = "";
+        totalInput.value = "";
       }
     }
 
@@ -1467,7 +1476,9 @@ create policy "Authenticated owner access" on public.print_jobs for all to authe
 
     const alreadyInCart = getCartQtyForProduct(p.id);
     const fifo = computeFifoAllocation(p.id, qty, alreadyInCart);
-    const lineRevenue = round2(qty * unitPrice);
+    const lineRevenue = (totalInput.dataset.manualTotal === "1" && totalInput.value !== "")
+      ? round2(Number(totalInput.value) || 0)
+      : round2(qty * unitPrice);
     const lineCost = fifo.totalCost;
     const lineProfit = round2(lineRevenue - lineCost);
     const margin = lineRevenue > 0 ? (lineProfit / lineRevenue) * 100 : 0;
@@ -1504,16 +1515,20 @@ create policy "Authenticated owner access" on public.print_jobs for all to authe
       return null;
     }
 
-    const lineRevenue = round2(qty * unitPrice);
+    const totalInput = $("sellLineTotal");
+    const lineRevenue = (totalInput && totalInput.dataset.manualTotal === "1" && totalInput.value !== "")
+      ? round2(Number(totalInput.value) || 0)
+      : round2(qty * unitPrice);
     const lineCost = fifo.totalCost;
     const lineProfit = round2(lineRevenue - lineCost);
+    const effectiveRate = qty > 0 ? round2(lineRevenue / qty) : round2(unitPrice);
 
     return {
       productId: p.id,
       productName: p.name,
       unit: p.unit,
       qty: round3(qty),
-      sellPricePerUnit: round2(unitPrice),
+      sellPricePerUnit: effectiveRate,
       lineRevenue,
       lineCost,
       lineProfit
@@ -1661,6 +1676,7 @@ create policy "Authenticated owner access" on public.print_jobs for all to authe
       $("saleNotes").value = "";
       $("sellQty").value = "";
       $("sellLineTotal").value = "";
+      $("sellLineTotal").dataset.manualTotal = "";
 
       await loadAllData();
       showToast(`Sale ${billNumber} completed! Net Profit: ${formatINR(totalProfit)}`, "success");
@@ -3160,6 +3176,7 @@ create policy "Authenticated owner access" on public.print_jobs for all to authe
       state.cart.push(line);
       $("sellQty").value = "";
       $("sellLineTotal").value = "";
+      $("sellLineTotal").dataset.manualTotal = "";
       renderSellDropdown();
       renderBillCart();
       showToast(`Added ${line.productName} to bill.`, "success");
@@ -3175,6 +3192,7 @@ create policy "Authenticated owner access" on public.print_jobs for all to authe
       state.cart.push(line);
       $("sellQty").value = "";
       $("sellLineTotal").value = "";
+      $("sellLineTotal").dataset.manualTotal = "";
       renderBillCart();
       await finalizeBillSale();
     });
