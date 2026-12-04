@@ -860,8 +860,8 @@ create policy "Authenticated owner access" on public.print_jobs for all to authe
 
     // Row 1: Overall Actual Profit (Sales vs Total Farmer/Vendor Purchases)
     $("kpiRevenue").textContent = formatINR(totalRevenue);
-    $("kpiSalesCount").textContent = hasSales
-      ? `${filteredSales.length} completed bill${filteredSales.length === 1 ? "" : "s"}`
+    $("kpiSalesCount").innerHTML = hasSales
+      ? `${filteredSales.length} completed bill${filteredSales.length === 1 ? "" : "s"} · <button type="button" class="link-btn" data-jump-view="sales">View Bills →</button>`
       : "0 completed bills (no customer sales yet)";
 
     $("kpiTotalBought").textContent = formatINR(totalPurchased);
@@ -870,13 +870,19 @@ create policy "Authenticated owner access" on public.print_jobs for all to authe
     const overallCard = $("kpiOverallProfitCard");
     if (hasSales) {
       $("kpiOverallProfit").textContent = `${overallActual > 0 ? "+" : ""}${formatINR(overallActual)}`;
-      if (overallCard) overallCard.classList.toggle("kpi-loss", overallActual < 0);
+      if (overallCard) {
+        overallCard.classList.toggle("kpi-highlight", overallActual >= 0);
+        overallCard.classList.toggle("kpi-loss", overallActual < 0);
+      }
       $("kpiOverallMargin").textContent = overallActual >= 0
         ? `Actual cash profit after all purchases (${overallMarginPct.toFixed(1)}%)`
         : `Recovering stock / loss vs total bought (${formatINR(Math.abs(overallActual))} short)`;
     } else {
       $("kpiOverallProfit").textContent = formatINR(0);
-      if (overallCard) overallCard.classList.remove("kpi-loss");
+      if (overallCard) {
+        overallCard.classList.remove("kpi-highlight");
+        overallCard.classList.remove("kpi-loss");
+      }
       $("kpiOverallMargin").textContent = totalPurchased > 0
         ? "No customer sales yet (bought stock in inventory)"
         : "Total Sales − Total Bought";
@@ -897,14 +903,20 @@ create policy "Authenticated owner access" on public.print_jobs for all to authe
     const todayCard = $("kpiTodayProfitCard");
     if (todayHasSales) {
       $("kpiTodayProfit").textContent = `${todayProfit > 0 ? "+" : ""}${formatINR(todayProfit)}`;
-      if (todayCard) todayCard.classList.toggle("kpi-loss", todayProfit < 0);
+      if (todayCard) {
+        todayCard.classList.toggle("kpi-highlight", todayProfit >= 0);
+        todayCard.classList.toggle("kpi-loss", todayProfit < 0);
+      }
       const tMargin = todayRev > 0 ? ((todayProfit / todayRev) * 100).toFixed(1) : "0.0";
       $("kpiTodayMargin").textContent = todayProfit >= 0
         ? `Today's margin (${tMargin}%)`
         : `Today's loss (sold below buy cost: ${tMargin}%)`;
     } else {
       $("kpiTodayProfit").textContent = formatINR(0);
-      if (todayCard) todayCard.classList.remove("kpi-loss");
+      if (todayCard) {
+        todayCard.classList.remove("kpi-highlight");
+        todayCard.classList.remove("kpi-loss");
+      }
       $("kpiTodayMargin").textContent = "Waiting for today's sales";
     }
 
@@ -912,7 +924,10 @@ create policy "Authenticated owner access" on public.print_jobs for all to authe
     $("kpiProfit").textContent = hasSales
       ? `${totalProfit > 0 ? "+" : ""}${formatINR(totalProfit)}`
       : formatINR(0);
-    if (profitCard) profitCard.classList.toggle("kpi-loss", hasSales && totalProfit < 0);
+    if (profitCard) {
+      profitCard.classList.toggle("kpi-highlight", hasSales);
+      profitCard.classList.toggle("kpi-loss", hasSales && totalProfit < 0);
+    }
     $("kpiMargin").textContent = hasSales
       ? (totalProfit >= 0 ? `${marginPct.toFixed(1)}% sold profit margin` : `Loss (${marginPct.toFixed(1)}% sold below cost)`)
       : (totalPurchased > 0 ? "Waiting for customer sale" : "0.0% profit margin");
@@ -3223,6 +3238,12 @@ create policy "Authenticated owner access" on public.print_jobs for all to authe
 
     // Delegated Table & Alert Action Clicks
     document.body.addEventListener("click", async (e) => {
+      const jumpBtn = e.target.closest("[data-jump-view]");
+      if (jumpBtn) {
+        switchView(jumpBtn.getAttribute("data-jump-view"));
+        return;
+      }
+
       const restockBtn = e.target.closest("[data-restock-prod]");
       if (restockBtn) {
         openAddStockModal({ productId: restockBtn.getAttribute("data-restock-prod") });
