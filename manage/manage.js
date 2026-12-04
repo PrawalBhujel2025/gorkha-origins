@@ -728,9 +728,82 @@ create policy "Authenticated owner access" on public.print_jobs for all to authe
     return { filteredSales, filteredSaleItems, filteredBatches, saleMap };
   }
 
+  function hasSampleData() {
+    return state.sales.some((s) => String(s.bill_number || "").startsWith("GO-SAMPLE")) ||
+      state.printJobs.some((j) => j.notes === "SVMCM Renewal" || j.work_title === "WB Scholarship Form + 4 Color Prints");
+  }
+
+  async function clearSampleDataOnly() {
+    openDeleteWarning({
+      title: "Remove Sample Data?",
+      message: "Warning: This will remove the Sittong Demo/Sample sales, batches, and print entries while keeping your real farmer purchases & sales.",
+      details: "Recommended before tracking your live business transactions.",
+      confirmText: "Yes, Remove Sample Data",
+      onConfirm: async () => {
+        try {
+          const sampleSaleIds = new Set(
+            state.sales.filter((s) => String(s.bill_number || "").startsWith("GO-SAMPLE")).map((s) => s.id)
+          );
+          const sampleNotes = new Set([
+            "Grade-A bright red cherry chillies",
+            "Spring flush whole leaf",
+            "250g glass jars",
+            "Pure Kachi Ghani"
+          ]);
+          const sampleBatchIds = new Set(
+            state.batches.filter((b) => sampleNotes.has(b.notes)).map((b) => b.id)
+          );
+          const samplePrintTitles = new Set([
+            "WB Scholarship Form + 4 Color Prints",
+            "Passport Size Photos & Aadhaar Color Print",
+            "College Notes Xerox (45 Pages)"
+          ]);
+          const samplePrintIds = new Set(
+            state.printJobs.filter((j) => samplePrintTitles.has(j.work_title)).map((j) => j.id)
+          );
+          const sampleFarmerNames = new Set(["Pemba Sherpa", "Bishnu Rai", "Sita Gurung"]);
+          const sampleProdNames = new Set([
+            "Dalle Khorsani (Fresh)",
+            "Darjeeling Orthodox Tea",
+            "Artisanal Dalle Achar",
+            "Cold-Pressed Mustard Oil"
+          ]);
+
+          for (const sid of sampleSaleIds) await dbDelete("sales", sid);
+          for (const bid of sampleBatchIds) await dbDelete("inventory_batches", bid);
+          for (const pid of samplePrintIds) await dbDelete("print_jobs", pid);
+
+          // Remove sample products only if they have no remaining non-sample batches
+          for (const p of state.products) {
+            if (sampleProdNames.has(p.name)) {
+              const otherBatches = state.batches.filter((b) => b.product_id === p.id && !sampleBatchIds.has(b.id));
+              if (!otherBatches.length) await dbDelete("products", p.id);
+            }
+          }
+          for (const f of state.farmers) {
+            if (sampleFarmerNames.has(f.name)) {
+              const otherBatches = state.batches.filter((b) => (b.farmer_id === f.id || b.farmer_name === f.name) && !sampleBatchIds.has(b.id));
+              if (!otherBatches.length) await dbDelete("farmers", f.id);
+            }
+          }
+
+          await loadAllData();
+          showToast("Sample data removed cleanly!", "success");
+        } catch (err) {
+          showToast("Could not remove sample data: " + err.message, "error");
+        }
+      }
+    });
+  }
+
   function renderDashboard() {
     const prodFilter = state.dashProductId || "all";
     const { filteredSales, filteredSaleItems, filteredBatches, saleMap } = getDashboardFilteredData();
+
+    const sampleNotice = $("sampleDataNotice");
+    if (sampleNotice) sampleNotice.classList.toggle("hidden", !hasSampleData());
+    const clearSampleSettingsBtn = $("clearSampleSettingsBtn");
+    if (clearSampleSettingsBtn) clearSampleSettingsBtn.classList.toggle("hidden", !hasSampleData());
 
     const totalRevenue = prodFilter === "all"
       ? filteredSales.reduce((acc, s) => acc + (Number(s.total_revenue) || 0), 0)
@@ -756,14 +829,21 @@ create policy "Authenticated owner access" on public.print_jobs for all to authe
       .filter((b) => b.payment_status === "pending")
       .reduce((acc, b) => acc + (Number(b.total_buy_cost) || 0), 0);
 
+    const hasSales = filteredSales.length > 0 && filteredSaleItems.length > 0;
     $("kpiRevenue").textContent = formatINR(totalRevenue);
-    $("kpiSalesCount").textContent = `${filteredSales.length} completed bill${filteredSales.length === 1 ? "" : "s"}`;
+    $("kpiSalesCount").textContent = hasSales
+      ? `${filteredSales.length} completed bill${filteredSales.length === 1 ? "" : "s"}`
+      : "0 completed bills (no customer sales yet)";
 
     $("kpiCogs").textContent = formatINR(totalCogs);
     $("kpiPurchasedTotal").textContent = `Purchased from farmers: ${formatINR(totalPurchased)}`;
 
-    $("kpiProfit").textContent = (totalProfit >= 0 ? "+" : "") + formatINR(totalProfit);
-    $("kpiMargin").textContent = `${marginPct.toFixed(1)}% profit margin`;
+    $("kpiProfit").textContent = hasSales
+      ? `${totalProfit > 0 ? "+" : ""}${formatINR(totalProfit)}`
+      : formatINR(0);
+    $("kpiMargin").textContent = hasSales
+      ? `${marginPct.toFixed(1)}% profit margin`
+      : (totalPurchased > 0 ? "Waiting for customer sale (stock purchased)" : "0.0% profit margin");
 
     $("kpiStockValue").textContent = formatINR(currentStockVal);
     $("kpiFarmerDues").textContent = `Farmer dues pending: ${formatINR(pendingFarmerDues)}`;
@@ -790,8 +870,8 @@ create policy "Authenticated owner access" on public.print_jobs for all to authe
     }
 
     if (!salesList.length || !saleItemsList.length) {
-      container.innerHTML = `<div class="chart-empty">No sales match this filter yet. Record a sale to view Revenue, Cost &amp; Profit graphs.</div>`;
-      if (hoverBar) hoverBar.innerHTML = `No sales data available for the selected filter.`;
+      container.innerHTML = `<div class="chart-empty">No customer sales recorded yet. Buying from farmers/vendors adds stock to inventory — the profit graph appears only after you sell to a customer.</div>`;
+      if (hoverBar) hoverBar.innerHTML = `No customer sales yet — profit &amp; graph update only when sold to a customer.`;
       return;
     }
 
@@ -1026,6 +1106,9 @@ create policy "Authenticated owner access" on public.print_jobs for all to authe
         const cost = pSales.reduce((a, x) => a + (Number(x.line_cost) || 0), 0);
         const profit = pSales.reduce((a, x) => a + (Number(x.line_profit) || 0), 0);
         const margin = rev > 0 ? (profit / rev) * 100 : 0;
+        const profitCell = qtySold > 0
+          ? `<td class="num ${profit > 0 ? "profit-pos" : profit < 0 ? "profit-neg" : ""}">${profit > 0 ? "+" : ""}${formatINR(profit)}</td>`
+          : `<td class="num"><span class="sub-text" style="margin:0;">₹0.00 (Not sold)</span></td>`;
 
         return `
           <tr>
@@ -1035,8 +1118,8 @@ create policy "Authenticated owner access" on public.print_jobs for all to authe
             <td class="num"><strong>${escapeHtml(formatQty(sum.remaining, p.unit))}</strong></td>
             <td class="num">${formatINR(rev)}</td>
             <td class="num">${formatINR(cost)}</td>
-            <td class="num ${profit >= 0 ? "profit-pos" : "profit-neg"}">${profit >= 0 ? "+" : ""}${formatINR(profit)}</td>
-            <td class="num">${margin.toFixed(1)}%</td>
+            ${profitCell}
+            <td class="num">${qtySold > 0 ? `${margin.toFixed(1)}%` : "—"}</td>
           </tr>
         `;
       }).join("");
@@ -3424,6 +3507,8 @@ create policy "Authenticated owner access" on public.print_jobs for all to authe
     });
 
     $("loadSampleDataBtn").addEventListener("click", loadSampleSittongData);
+    $("clearSampleOnlyBtn").addEventListener("click", clearSampleDataOnly);
+    $("clearSampleSettingsBtn").addEventListener("click", clearSampleDataOnly);
 
     $("clearAllLocalBtn").addEventListener("click", async () => {
       if (!confirm("Delete ALL local inventory, farmer, sales, and print records from this browser?")) return;

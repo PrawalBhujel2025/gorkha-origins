@@ -1591,3 +1591,25 @@ code {
 .btn-danger-solid:hover:not(:disabled) {
   background: #96211e;
 }
+
+.sample-notice-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  background: var(--amber-bg);
+  border: 1px solid #ecc67c;
+  border-left: 4px solid var(--gold-dark);
+  border-radius: 10px;
+  padding: 12px 16px;
+  margin-bottom: 18px;
+  font-size: 12.5px;
+}
+.sample-notice-bar strong {
+  display: block;
+  color: #6b3f00;
+}
+.sample-notice-bar span {
+  color: #6b532b;
+}

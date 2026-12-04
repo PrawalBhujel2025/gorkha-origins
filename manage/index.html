@@ -11,9 +11,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=Playfair+Display:ital,wght@0,500;0,600;0,700;1,500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="manage.css?v=5">
+  <link rel="stylesheet" href="manage.css?v=6">
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="config.js?v=5"></script>
+  <script src="config.js?v=6"></script>
 </head>
 <body>
 
@@ -185,6 +185,14 @@
           <label>From <input type="date" id="dashDateFrom"></label>
           <label>To <input type="date" id="dashDateTo"></label>
           <button type="button" id="applyCustomDateBtn" class="btn btn-sm btn-primary">Apply</button>
+        </div>
+
+        <div id="sampleDataNotice" class="sample-notice-bar hidden">
+          <div>
+            <strong>Demo / Sample Entries Active</strong>
+            <span>Sample sales &amp; sample farmer entries are currently in your console. Remove them anytime to keep only your real records.</span>
+          </div>
+          <button type="button" id="clearSampleOnlyBtn" class="btn btn-sm btn-danger">Remove Sample Data</button>
         </div>
 
         <!-- KPI Summary Cards -->
@@ -907,6 +915,7 @@
             <p class="panel-sub">Want to explore how profit &amp; FIFO inventory work? Load realistic Sittong sample entries.</p>
             <div class="backup-actions">
               <button type="button" id="loadSampleDataBtn" class="btn btn-outline btn-sm">Load Sittong Sample Data</button>
+              <button type="button" id="clearSampleSettingsBtn" class="btn btn-outline btn-sm hidden">Remove Sample Data Only</button>
               <button type="button" id="clearAllLocalBtn" class="btn btn-danger btn-sm hidden">Clear Local Data</button>
             </div>
           </div>
@@ -1359,6 +1368,6 @@
     </div>
   </div>
 
-  <script src="manage.js?v=5"></script>
+  <script src="manage.js?v=6"></script>
 </body>
 </html>
