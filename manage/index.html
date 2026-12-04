@@ -11,9 +11,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=Playfair+Display:ital,wght@0,500;0,600;0,700;1,500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="manage.css?v=4">
+  <link rel="stylesheet" href="manage.css?v=5">
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="config.js?v=4"></script>
+  <script src="config.js?v=5"></script>
 </head>
 <body>
 
@@ -1326,6 +1326,36 @@
     </div>
   </div>
 
-  <script src="manage.js?v=4"></script>
+  <!-- ====================================================================== -->
+  <!-- MODAL 8: DELETE WARNING CONFIRMATION DIALOG                            -->
+  <!-- ====================================================================== -->
+  <div id="confirmWarningModal" class="modal" aria-hidden="true" role="alertdialog" aria-labelledby="warnModalTitle">
+    <div class="modal-backdrop" data-close-modal="confirmWarningModal"></div>
+    <div class="modal-dialog confirm-warn-dialog">
+      <div class="modal-header warn-modal-header">
+        <div>
+          <span class="modal-eyebrow warn-eyebrow">⚠️ DELETE WARNING</span>
+          <h3 id="warnModalTitle">Confirm Deletion</h3>
+        </div>
+        <button type="button" class="modal-close" data-close-modal="confirmWarningModal">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="warn-callout-box">
+          <p id="warnModalMessage" class="warn-message"></p>
+          <p id="warnModalDetails" class="warn-details"></p>
+        </div>
+        <label id="warnRestoreLabel" class="warn-checkbox-row hidden">
+          <input type="checkbox" id="warnRestoreStockChk" checked>
+          <span>Restore sold quantities back to inventory stock (recommended)</span>
+        </label>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline" data-close-modal="confirmWarningModal">Cancel</button>
+          <button type="button" id="confirmWarnProceedBtn" class="btn btn-danger-solid">Yes, Delete Permanently</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="manage.js?v=5"></script>
 </body>
 </html>

@@ -1533,3 +1533,61 @@ code {
 .badge-bw { background: #ececec; color: #333333; }
 .badge-form { background: #f3e8ff; color: #6d28d9; }
 .badge-combo { background: #fff4df; color: #9e5d00; }
+
+/* Warning Confirmation Modal */
+.confirm-warn-dialog {
+  max-width: 470px;
+}
+.warn-modal-header {
+  background: #fdf2f2;
+  border-bottom-color: #f4c7c5;
+}
+.warn-eyebrow {
+  color: var(--red);
+}
+.warn-callout-box {
+  background: var(--red-bg);
+  border: 1px solid #f0bdbb;
+  border-left: 4px solid var(--red);
+  border-radius: 8px;
+  padding: 14px 16px;
+  margin-bottom: 14px;
+}
+.warn-message {
+  margin: 0 0 6px;
+  font-weight: 700;
+  font-size: 14px;
+  color: #7a1c19;
+}
+.warn-details {
+  margin: 0;
+  font-size: 12.5px;
+  color: #5f2b29;
+  line-height: 1.5;
+}
+.warn-checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 10px 12px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  margin-bottom: 8px;
+}
+.warn-checkbox-row input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--green);
+}
+.btn-danger-solid {
+  background: var(--red);
+  color: #fff;
+  font-weight: 700;
+}
+.btn-danger-solid:hover:not(:disabled) {
+  background: #96211e;
+}

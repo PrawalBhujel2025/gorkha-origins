@@ -290,6 +290,20 @@ create policy "Authenticated owner access" on public.print_jobs for all to authe
     modal.setAttribute("aria-hidden", "true");
   }
 
+  let pendingConfirmCallback = null;
+
+  function openDeleteWarning({ title, message, details, confirmText = "Yes, Delete Permanently", showRestoreOption = false, onConfirm }) {
+    $("warnModalTitle").textContent = title || "Confirm Deletion";
+    $("warnModalMessage").textContent = message || "Are you sure you want to delete this item?";
+    $("warnModalDetails").textContent = details || "This action cannot be undone.";
+    $("confirmWarnProceedBtn").textContent = confirmText;
+    const restoreLbl = $("warnRestoreLabel");
+    if (restoreLbl) restoreLbl.classList.toggle("hidden", !showRestoreOption);
+    if ($("warnRestoreStockChk")) $("warnRestoreStockChk").checked = true;
+    pendingConfirmCallback = onConfirm;
+    openModal("confirmWarningModal");
+  }
+
   function getCloudConfig() {
     const fileCfg = window.GORKHA_MANAGE_CONFIG || {};
     let override = {};
@@ -1143,6 +1157,7 @@ create policy "Authenticated owner access" on public.print_jobs for all to authe
                 <button type="button" class="btn btn-sm btn-primary" data-restock-prod="${escapeHtml(p.id)}">+ Stock</button>
                 ${s.remaining > 0 ? `<button type="button" class="btn btn-sm btn-gold" data-sell-prod="${escapeHtml(p.id)}">Sell</button>` : ""}
                 <button type="button" class="btn btn-sm btn-outline" data-edit-prod="${escapeHtml(p.id)}">Edit</button>
+                <button type="button" class="btn btn-sm btn-danger" data-delete-prod="${escapeHtml(p.id)}" title="Delete product &amp; all its stock">Del</button>
               </div>
             </td>
           </tr>
@@ -1553,7 +1568,7 @@ create policy "Authenticated owner access" on public.print_jobs for all to authe
           <td class="actions-col">
             <div class="row-actions">
               <button type="button" class="btn btn-sm btn-outline" data-view-receipt="${escapeHtml(s.id)}">Bill</button>
-              <button type="button" class="btn btn-sm btn-danger" data-void-sale="${escapeHtml(s.id)}" title="Cancel sale and restore stock">Void</button>
+              <button type="button" class="btn btn-sm btn-danger" data-void-sale="${escapeHtml(s.id)}" title="Delete sale bill">Delete</button>
             </div>
           </td>
         </tr>
@@ -1621,39 +1636,51 @@ create policy "Authenticated owner access" on public.print_jobs for all to authe
     openModal("receiptModal");
   }
 
-  async function voidSale(saleId) {
+  function voidSale(saleId) {
     const sale = state.sales.find((s) => s.id === saleId);
     if (!sale) return;
-    if (!confirm(`Void bill ${sale.bill_number} (${formatINR(sale.total_revenue)}) and restore sold quantities back to inventory?`)) {
-      return;
-    }
+    openDeleteWarning({
+      title: `Delete Sale ${sale.bill_number}?`,
+      message: `Warning: You are about to delete sale bill ${sale.bill_number} (${formatINR(sale.total_revenue)} · Customer: ${sale.customer_name}).`,
+      details: "Deleting this sale removes it from Revenue & Net Profit reports. Choose below whether to put the sold stock back into inventory.",
+      confirmText: "Yes, Delete Sale",
+      showRestoreOption: true,
+      onConfirm: async (restoreStock) => {
+        try {
+          if (restoreStock) {
+            const items = state.saleItems.filter((si) => si.sale_id === saleId);
+            const restoreMap = new Map();
 
-    try {
-      const items = state.saleItems.filter((si) => si.sale_id === saleId);
-      const restoreMap = new Map();
+            items.forEach((si) => {
+              const allocs = Array.isArray(si.batch_allocations) ? si.batch_allocations : [];
+              allocs.forEach((al) => {
+                if (!al.batch_id) return;
+                restoreMap.set(al.batch_id, round3((restoreMap.get(al.batch_id) || 0) + (Number(al.qty) || 0)));
+              });
+            });
 
-      items.forEach((si) => {
-        const allocs = Array.isArray(si.batch_allocations) ? si.batch_allocations : [];
-        allocs.forEach((al) => {
-          if (!al.batch_id) return;
-          restoreMap.set(al.batch_id, round3((restoreMap.get(al.batch_id) || 0) + (Number(al.qty) || 0)));
-        });
-      });
+            for (const [batchId, addBack] of restoreMap.entries()) {
+              const batch = state.batches.find((b) => b.id === batchId);
+              if (batch) {
+                const restored = round3(Math.min(Number(batch.qty_bought), Number(batch.qty_remaining) + addBack));
+                await dbUpdate("inventory_batches", batchId, { qty_remaining: restored });
+              }
+            }
+          }
 
-      for (const [batchId, addBack] of restoreMap.entries()) {
-        const batch = state.batches.find((b) => b.id === batchId);
-        if (batch) {
-          const restored = round3(Math.min(Number(batch.qty_bought), Number(batch.qty_remaining) + addBack));
-          await dbUpdate("inventory_batches", batchId, { qty_remaining: restored });
+          await dbDelete("sales", saleId);
+          await loadAllData();
+          showToast(
+            restoreStock
+              ? `Sale ${sale.bill_number} deleted & stock restored.`
+              : `Sale ${sale.bill_number} deleted.`,
+            "success"
+          );
+        } catch (err) {
+          showToast("Failed to delete sale: " + err.message, "error");
         }
       }
-
-      await dbDelete("sales", saleId);
-      await loadAllData();
-      showToast(`Bill ${sale.bill_number} voided & stock restored.`, "success");
-    } catch (err) {
-      showToast("Failed to void sale: " + err.message, "error");
-    }
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -1710,6 +1737,7 @@ create policy "Authenticated owner access" on public.print_jobs for all to authe
             <div class="row-actions">
               <button type="button" class="btn btn-sm btn-primary" data-buy-farmer="${escapeHtml(f.id)}">+ Buy Stock</button>
               <button type="button" class="btn btn-sm btn-outline" data-edit-farmer="${escapeHtml(f.id)}">Edit</button>
+              <button type="button" class="btn btn-sm btn-danger" data-delete-farmer="${escapeHtml(f.id)}">Del</button>
             </div>
           </td>
         </tr>
@@ -3072,6 +3100,31 @@ create policy "Authenticated owner access" on public.print_jobs for all to authe
         return;
       }
 
+      const delProdBtn = e.target.closest("[data-delete-prod]");
+      if (delProdBtn) {
+        const pid = delProdBtn.getAttribute("data-delete-prod");
+        const p = state.products.find((x) => x.id === pid);
+        if (!p) return;
+        const sum = getProductStockSummary(p);
+        openDeleteWarning({
+          title: `Delete Stock "${p.name}"?`,
+          message: `Warning: This will permanently delete "${p.name}" (${formatQty(sum.remaining, p.unit)} remaining) and all ${sum.batches.length} linked farmer purchase batch(es).`,
+          details: "Existing past sales bills will stay in Sales History, but this product and its remaining stock will be removed.",
+          confirmText: "Yes, Delete Stock",
+          onConfirm: async () => {
+            try {
+              await dbDelete("products", pid);
+              state.cart = state.cart.filter((item) => item.productId !== pid);
+              await loadAllData();
+              showToast(`Deleted stock "${p.name}".`, "success");
+            } catch (err) {
+              showToast("Delete failed: " + err.message, "error");
+            }
+          }
+        });
+        return;
+      }
+
       const editBatchBtn = e.target.closest("[data-edit-batch]");
       if (editBatchBtn) {
         openAddStockModal({ batchId: editBatchBtn.getAttribute("data-edit-batch") });
@@ -3081,14 +3134,24 @@ create policy "Authenticated owner access" on public.print_jobs for all to authe
       const delBatchBtn = e.target.closest("[data-delete-batch]");
       if (delBatchBtn) {
         const bid = delBatchBtn.getAttribute("data-delete-batch");
-        if (!confirm("Delete this purchase batch? Note: existing sales profit history stays intact.")) return;
-        try {
-          await dbDelete("inventory_batches", bid);
-          await loadAllData();
-          showToast("Purchase batch deleted.", "success");
-        } catch (err) {
-          showToast("Delete failed: " + err.message, "error");
-        }
+        const b = state.batches.find((x) => x.id === bid);
+        const p = b ? state.products.find((x) => x.id === b.product_id) : null;
+        if (!b) return;
+        openDeleteWarning({
+          title: "Delete Farmer Purchase (Buy)?",
+          message: `Warning: Delete purchase of ${formatQty(b.qty_bought, p ? p.unit : "")} ${p ? p.name : ""} from ${b.farmer_name} (${formatINR(b.total_buy_cost)})?`,
+          details: `Remaining stock in this batch (${formatQty(b.qty_remaining, p ? p.unit : "")}) will be removed from inventory. Past sales history stays intact.`,
+          confirmText: "Yes, Delete Buy Entry",
+          onConfirm: async () => {
+            try {
+              await dbDelete("inventory_batches", bid);
+              await loadAllData();
+              showToast("Farmer purchase entry deleted.", "success");
+            } catch (err) {
+              showToast("Delete failed: " + err.message, "error");
+            }
+          }
+        });
         return;
       }
 
@@ -3130,7 +3193,7 @@ create policy "Authenticated owner access" on public.print_jobs for all to authe
 
       const voidBtn = e.target.closest("[data-void-sale]");
       if (voidBtn) {
-        await voidSale(voidBtn.getAttribute("data-void-sale"));
+        voidSale(voidBtn.getAttribute("data-void-sale"));
         return;
       }
 
@@ -3151,6 +3214,29 @@ create policy "Authenticated owner access" on public.print_jobs for all to authe
         $("farmerNotesInput").value = f.notes || "";
         $("farmerModalTitle").textContent = "Edit Farmer Profile";
         openModal("farmerModal");
+        return;
+      }
+
+      const delFarmerBtn = e.target.closest("[data-delete-farmer]");
+      if (delFarmerBtn) {
+        const fid = delFarmerBtn.getAttribute("data-delete-farmer");
+        const f = state.farmers.find((x) => x.id === fid);
+        if (!f) return;
+        openDeleteWarning({
+          title: `Delete Farmer "${f.name}"?`,
+          message: `Warning: Remove "${f.name}" from Farmers Directory?`,
+          details: "Existing purchase batches and cost records remain safe in your Purchase Ledger.",
+          confirmText: "Yes, Delete Farmer",
+          onConfirm: async () => {
+            try {
+              await dbDelete("farmers", fid);
+              await loadAllData();
+              showToast(`Farmer "${f.name}" removed from directory.`, "success");
+            } catch (err) {
+              showToast("Delete failed: " + err.message, "error");
+            }
+          }
+        });
         return;
       }
 
@@ -3177,14 +3263,23 @@ create policy "Authenticated owner access" on public.print_jobs for all to authe
       const delPrintBtn = e.target.closest("[data-delete-print]");
       if (delPrintBtn) {
         const pid = delPrintBtn.getAttribute("data-delete-print");
-        if (!confirm("Delete this print / form work entry?")) return;
-        try {
-          await dbDelete("print_jobs", pid);
-          await loadAllData();
-          showToast("Print work entry deleted.", "success");
-        } catch (err) {
-          showToast("Delete failed: " + err.message, "error");
-        }
+        const job = state.printJobs.find((j) => j.id === pid);
+        if (!job) return;
+        openDeleteWarning({
+          title: "Delete Print / Form Entry?",
+          message: `Warning: Delete "${job.work_title}" (${job.work_date} · ${formatINR(job.charge_amount)})?`,
+          details: "This will remove the entry and its profit from your Print & Form Work reports.",
+          confirmText: "Yes, Delete Entry",
+          onConfirm: async () => {
+            try {
+              await dbDelete("print_jobs", pid);
+              await loadAllData();
+              showToast("Print work entry deleted.", "success");
+            } catch (err) {
+              showToast("Delete failed: " + err.message, "error");
+            }
+          }
+        });
         return;
       }
 
@@ -3199,6 +3294,17 @@ create policy "Authenticated owner access" on public.print_jobs for all to authe
           : `<p><strong>File Name:</strong> ${escapeHtml(job.file_name)}</p>
              <p class="sub-text">Document/PDF file attached as reference for <strong>${escapeHtml(job.work_title)}</strong> on ${escapeHtml(job.work_date)}.</p>`;
         openModal("attachmentModal");
+      }
+    });
+
+    // Warning Modal Confirm Button
+    $("confirmWarnProceedBtn").addEventListener("click", async () => {
+      const cb = pendingConfirmCallback;
+      pendingConfirmCallback = null;
+      const restoreChecked = $("warnRestoreStockChk") ? $("warnRestoreStockChk").checked : true;
+      closeModal("confirmWarningModal");
+      if (typeof cb === "function") {
+        await cb(restoreChecked);
       }
     });
 
