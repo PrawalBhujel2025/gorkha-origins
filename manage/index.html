@@ -11,9 +11,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=Playfair+Display:ital,wght@0,500;0,600;0,700;1,500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="manage.css?v=10">
+  <link rel="stylesheet" href="manage.css?v=11">
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="config.js?v=10"></script>
+  <script src="config.js?v=11"></script>
 </head>
 <body>
 
@@ -624,6 +624,33 @@
             <button type="button" id="completeBillBtn" class="btn btn-gold btn-block btn-lg" disabled>
               Complete Sale &amp; Deduct Stock ✓
             </button>
+          </div>
+        </div>
+
+        <!-- Available Stock Across All Dates (Yesterday, Earlier & Today) -->
+        <div class="panel" style="margin-top:22px;">
+          <div class="panel-header">
+            <div>
+              <h3>All Available Stock Ready to Sell (Yesterday, Earlier &amp; Today)</h3>
+              <p class="panel-sub" id="sellStockPanelSub">Remaining stock from all purchase dates stays available until sold out.</p>
+            </div>
+            <button type="button" class="btn btn-sm btn-primary quick-add-stock-btn">+ Buy More Stock</button>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Bought Date</th>
+                  <th>Product</th>
+                  <th>Farmer / Vendor</th>
+                  <th class="num">Remaining Stock</th>
+                  <th class="num">Buy Rate</th>
+                  <th class="num">Sell Rate</th>
+                  <th class="actions-col">Select</th>
+                </tr>
+              </thead>
+              <tbody id="sellAvailableStockBody"></tbody>
+            </table>
           </div>
         </div>
       </section>
@@ -1415,6 +1442,6 @@
     </div>
   </div>
 
-  <script src="manage.js?v=10"></script>
+  <script src="manage.js?v=11"></script>
 </body>
 </html>

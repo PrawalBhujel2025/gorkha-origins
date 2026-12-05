@@ -1404,6 +1404,8 @@ create policy "Authenticated owner access" on public.print_jobs for all to authe
     if (!inStock.length) {
       select.innerHTML = `<option value="">-- No products in stock (Add stock first) --</option>`;
       $("sellStockInfo").textContent = "Add inventory from a farmer first to start selling.";
+      onSellProductChanged();
+      renderSellAvailableStockList();
       return;
     }
 
@@ -1417,6 +1419,55 @@ create policy "Authenticated owner access" on public.print_jobs for all to authe
       select.value = prevVal;
     }
     onSellProductChanged();
+    renderSellAvailableStockList();
+  }
+
+  function formatPurchaseDayBadge(dateStr) {
+    const today = todayISO();
+    const yesterday = daysAgoISO(1);
+    if (dateStr === today) return `<span class="badge badge-green">Today</span>`;
+    if (dateStr === yesterday) return `<span class="badge badge-amber">Yesterday</span>`;
+    return `<span class="badge badge-neutral">${escapeHtml(dateStr || "—")}</span>`;
+  }
+
+  function renderSellAvailableStockList() {
+    const body = $("sellAvailableStockBody");
+    if (!body) return;
+    const prodMap = new Map(state.products.map((p) => [p.id, p]));
+    const activeBatches = state.batches
+      .filter((b) => Number(b.qty_remaining) > 0.0001)
+      .slice()
+      .sort((a, b) => (b.purchase_date || "").localeCompare(a.purchase_date || ""));
+
+    const sub = $("sellStockPanelSub");
+    if (sub) {
+      sub.textContent = state.mode === "cloud"
+        ? "Synced remaining stock across all purchase dates (Yesterday, Earlier & Today)."
+        : "Showing all remaining stock in this browser from Today, Yesterday & earlier dates.";
+    }
+
+    if (!activeBatches.length) {
+      body.innerHTML = `<tr><td colspan="7" class="empty-state">No remaining stock found in this browser. Click "+ Buy More Stock" to add farmer purchases, or connect Cloud Sync in Settings if your stock was entered on another phone/computer.</td></tr>`;
+      return;
+    }
+
+    body.innerHTML = activeBatches.map((b) => {
+      const p = prodMap.get(b.product_id);
+      if (!p) return "";
+      return `
+        <tr>
+          <td>${formatPurchaseDayBadge(b.purchase_date)}<span class="sub-text">${escapeHtml(b.purchase_date || "")}</span></td>
+          <td><strong>${escapeHtml(p.name)}</strong><span class="sub-text">${escapeHtml(p.category)}</span></td>
+          <td>${escapeHtml(b.farmer_name || "—")}</td>
+          <td class="num"><strong>${escapeHtml(formatQty(b.qty_remaining, p.unit))}</strong></td>
+          <td class="num">${formatINR(b.buy_price_per_unit)}/${escapeHtml(p.unit)}</td>
+          <td class="num">${Number(p.default_sell_price) > 0 ? `${formatINR(p.default_sell_price)}/${escapeHtml(p.unit)}` : "—"}</td>
+          <td class="actions-col">
+            <button type="button" class="btn btn-sm btn-gold" data-pick-sell-prod="${escapeHtml(p.id)}">Select →</button>
+          </td>
+        </tr>
+      `;
+    }).join("");
   }
 
   function onSellProductChanged() {
@@ -3268,12 +3319,13 @@ create policy "Authenticated owner access" on public.print_jobs for all to authe
         return;
       }
 
-      const sellBtn = e.target.closest("[data-sell-prod]");
+      const sellBtn = e.target.closest("[data-sell-prod], [data-pick-sell-prod]");
       if (sellBtn) {
-        const pid = sellBtn.getAttribute("data-sell-prod");
+        const pid = sellBtn.getAttribute("data-sell-prod") || sellBtn.getAttribute("data-pick-sell-prod");
         switchView("sell");
         $("sellProductSelect").value = pid;
         onSellProductChanged();
+        if ($("sellQty") && typeof $("sellQty").focus === "function") $("sellQty").focus();
         return;
       }
 
