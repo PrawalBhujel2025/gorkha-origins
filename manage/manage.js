@@ -1273,7 +1273,18 @@ create policy "Authenticated owner access" on public.print_jobs for all to authe
   function renderInventory() {
     const search = ($("invSearchInput").value || "").trim().toLowerCase();
     const cat = $("invCategoryFilter").value;
+    const dateFilter = ($("invDateFilter") && $("invDateFilter").value) ? $("invDateFilter").value : "all";
     const statusFilter = $("invStatusFilter").value;
+    const today = todayISO();
+    const yesterday = daysAgoISO(1);
+
+    const matchesBatchDate = (dateStr) => {
+      if (dateFilter === "all") return true;
+      if (dateFilter === "today") return dateStr === today;
+      if (dateFilter === "yesterday") return dateStr === yesterday;
+      if (dateFilter === "month") return (dateStr || "").slice(0, 7) === today.slice(0, 7);
+      return true;
+    };
 
     // Toggle panels
     if (state.invSubTab === "summary") {
@@ -1342,6 +1353,7 @@ create policy "Authenticated owner access" on public.print_jobs for all to authe
     const prodMap = new Map(state.products.map((p) => [p.id, p]));
     const batchRows = state.batches.filter((b) => {
       const p = prodMap.get(b.product_id);
+      if (!matchesBatchDate(b.purchase_date)) return false;
       if (cat !== "all" && (!p || p.category !== cat)) return false;
       if (search) {
         const hay = `${p ? p.name : ""} ${b.farmer_name} ${b.farmer_contact} ${b.notes || ""}`.toLowerCase();
@@ -1370,7 +1382,7 @@ create policy "Authenticated owner access" on public.print_jobs for all to authe
 
         return `
           <tr>
-            <td>${escapeHtml(b.purchase_date)}</td>
+            <td>${formatPurchaseDayBadge(b.purchase_date)}<span class="sub-text">${escapeHtml(b.purchase_date)}</span></td>
             <td><strong>${escapeHtml(p ? p.name : "Deleted Product")}</strong>${b.notes ? `<span class="sub-text">${escapeHtml(b.notes)}</span>` : ""}</td>
             <td><strong>${escapeHtml(b.farmer_name)}</strong>${contactHtml}</td>
             <td class="num">${escapeHtml(formatQty(b.qty_bought, unit))}</td>
@@ -3142,6 +3154,7 @@ create policy "Authenticated owner access" on public.print_jobs for all to authe
     });
     $("invSearchInput").addEventListener("input", renderInventory);
     $("invCategoryFilter").addEventListener("change", renderInventory);
+    if ($("invDateFilter")) $("invDateFilter").addEventListener("change", renderInventory);
     $("invStatusFilter").addEventListener("change", renderInventory);
 
     // Stock Purchase Modal Smart Inputs

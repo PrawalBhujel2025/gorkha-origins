@@ -11,9 +11,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=Playfair+Display:ital,wght@0,500;0,600;0,700;1,500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="manage.css?v=11">
+  <link rel="stylesheet" href="manage.css?v=12">
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="config.js?v=11"></script>
+  <script src="config.js?v=12"></script>
 </head>
 <body>
 
@@ -425,6 +425,12 @@
               <option value="Dairy & Honey">Dairy &amp; Honey</option>
               <option value="Crafts & Goods">Crafts &amp; Goods</option>
               <option value="Other">Other</option>
+            </select>
+            <select id="invDateFilter" class="filter-select">
+              <option value="all">All Dates (Yesterday &amp; Today)</option>
+              <option value="today">Today Only</option>
+              <option value="yesterday">Yesterday Only</option>
+              <option value="month">This Month</option>
             </select>
             <select id="invStatusFilter" class="filter-select">
               <option value="all">All Status</option>
@@ -1442,6 +1448,6 @@
     </div>
   </div>
 
-  <script src="manage.js?v=11"></script>
+  <script src="manage.js?v=12"></script>
 </body>
 </html>
